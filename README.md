@@ -6,6 +6,12 @@
 
 ---
 
+## 界面预览
+
+![ZTE F7610U / F4610U BootWeb v2.0 网页恢复台](docs/bootweb-ui.jpg)
+
+---
+
 ## 核心特性
 
 1. **免拆安装、零变砖写保护**：
@@ -28,6 +34,8 @@
 ```text
 ZTE-BootWeb/
 ├── Makefile                    # 顶层一键构建与打包入口
+├── docs/
+│   └── bootweb-ui.jpg          # BootWeb v2.0 网页恢复台实拍截图
 ├── bootweb/                    # AArch64 裸机恢复控制台与控制工具源码
 │   ├── start.S                 # 入口上下文保存、栈切换、BSS 清零、Cache/Timer 汇编原语
 │   ├── bootweb.ld              # 链接脚本（加载/运行基址 0x8f000000）

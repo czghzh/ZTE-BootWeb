@@ -1,0 +1,16 @@
+*.o
+*.elf
+*.bin
+*.uImage
+*.exe
+*.zip
+__pycache__/
+dist/
+bootweb/backups/
+bootweb/ctl/zx_bootweb_ctl
+bootweb/ctl/zx_bootweb_ctl_ponwrt
+windows-flasher/zx_recv
+windows-flasher/flasher-linux-cli
+windows-flasher/embedded_payloads.h
+windows-flasher/support/
+windows-flasher/.dist_stage/

@@ -915,33 +915,52 @@ static uint32_t g_iss_seed = 0x13572468U;
 static volatile int g_reboot_requested;
 static uint64_t g_reboot_at_ms;
 
-/* 128 KiB cache for streaming MTD backups */
+/* 128 KiB cache for streaming MTD backups (supports all mtd0..mtd12) */
+#define MAX_MTD_PARTS		13U
 static uint8_t g_bkp_blk_buf[NAND_BLOCK_SIZE];
 static int g_bkp_cached_mtd = -1;
 static uint32_t g_bkp_cached_lidx = 0xffffffffU;
-static uint32_t g_bkp_good_blks[128]; /* max mtd0..mtd6 blocks = 16 */
+static uint16_t g_bkp_good_pool[NAND_TOTAL_BLOCKS];
+static uint16_t g_bkp_good_cnt[MAX_MTD_PARTS];
+static uint8_t g_bkp_map_ready[MAX_MTD_PARTS];
 
 static uint32_t prepare_mtd_backup_map(int mtd_idx)
 {
-	uint32_t cnt = 0, start_blk, nr_blks, i;
+	uint32_t cnt = 0, start_blk, nr_blks, i, good;
 	const struct mtd_info_entry *tbl = get_mtd_table(&cnt);
-	if (mtd_idx < 0 || (uint32_t)mtd_idx >= cnt || mtd_idx > 6)
+
+	if (mtd_idx < 0 || (uint32_t)mtd_idx >= cnt || (uint32_t)mtd_idx >= MAX_MTD_PARTS)
 		return 0;
+
 	start_blk = tbl[mtd_idx].offset / NAND_BLOCK_SIZE;
 	nr_blks = tbl[mtd_idx].size / NAND_BLOCK_SIZE;
-	cnt = 0;
-	for (i = 0; i < nr_blks && cnt < 128U; i++) {
-		if (!nand_block_is_bad(start_blk + i))
-			g_bkp_good_blks[cnt++] = start_blk + i;
+	if (nr_blks == 0U || start_blk + nr_blks > NAND_TOTAL_BLOCKS)
+		return 0;
+
+	if (!g_bkp_map_ready[mtd_idx]) {
+		good = 0U;
+		for (i = 0U; i < nr_blks; i++) {
+			if (!nand_block_is_bad(start_blk + i))
+				g_bkp_good_pool[start_blk + good++] = (uint16_t)(start_blk + i);
+		}
+		g_bkp_good_cnt[mtd_idx] = (uint16_t)good;
+		g_bkp_map_ready[mtd_idx] = 1U;
 	}
-	g_bkp_cached_mtd = -1;
-	g_bkp_cached_lidx = 0xffffffffU;
-	return cnt * NAND_BLOCK_SIZE;
+	return (uint32_t)g_bkp_good_cnt[mtd_idx] * NAND_BLOCK_SIZE;
 }
 
 static void read_mtd_backup_slice(int mtd_idx, uint32_t off, uint8_t *dst, uint32_t len)
 {
-	uint32_t done = 0;
+	uint32_t cnt = 0, start_blk = 0, done = 0;
+	const struct mtd_info_entry *tbl = get_mtd_table(&cnt);
+
+	if (mtd_idx < 0 || (uint32_t)mtd_idx >= cnt || (uint32_t)mtd_idx >= MAX_MTD_PARTS ||
+	    !g_bkp_map_ready[mtd_idx]) {
+		bw_memset(dst, 0xff, len);
+		return;
+	}
+	start_blk = tbl[mtd_idx].offset / NAND_BLOCK_SIZE;
+
 	while (done < len) {
 		uint32_t lidx = (off + done) / NAND_BLOCK_SIZE;
 		uint32_t in_blk = (off + done) % NAND_BLOCK_SIZE;
@@ -949,8 +968,14 @@ static void read_mtd_backup_slice(int mtd_idx, uint32_t off, uint8_t *dst, uint3
 		if (take > len - done)
 			take = len - done;
 
+		if (lidx >= g_bkp_good_cnt[mtd_idx]) {
+			bw_memset(dst + done, 0xff, take);
+			done += take;
+			continue;
+		}
+
 		if (g_bkp_cached_mtd != mtd_idx || g_bkp_cached_lidx != lidx) {
-			uint32_t phys_blk = g_bkp_good_blks[lidx];
+			uint32_t phys_blk = g_bkp_good_pool[start_blk + lidx];
 			uint32_t p;
 			for (p = 0; p < NAND_PAGES_PER_BLK; p++) {
 				if (nand_read_page(phys_blk, p,
@@ -1172,24 +1197,36 @@ static void dispatch_http_request(struct tcp_conn *c)
 	}
 
 	if (bw_strcmp(method, "GET") == 0 && bw_strncmp(path, "/api/backup?mtd=", 16) == 0) {
-		int mtd_idx = path[16] - '0';
-		uint32_t cnt = 0;
-		const struct mtd_info_entry *tbl = get_mtd_table(&cnt);
-		uint32_t bsz = prepare_mtd_backup_map(mtd_idx);
-		if (bsz > 0 && (uint32_t)mtd_idx < cnt) {
-			static char hdr_extra[128];
-			bsnprintf(hdr_extra, sizeof(hdr_extra),
-				  "Content-Disposition: attachment; filename=\"mtd%d_%s.bin\"\r\n",
-				  mtd_idx, tbl[mtd_idx].name);
-			start_http_resp(c, 200, "application/octet-stream", hdr_extra,
-					NULL, bsz, mtd_idx);
-			return;
+		const char *p = path + 16;
+		int mtd_idx = 0, has_digit = 0;
+		while (*p >= '0' && *p <= '9') {
+			mtd_idx = mtd_idx * 10 + (*p - '0');
+			has_digit = 1;
+			p++;
+			if (mtd_idx > 99)
+				break;
+		}
+		if (has_digit && (*p == '\0' || *p == '&')) {
+			uint32_t cnt = 0;
+			const struct mtd_info_entry *tbl = get_mtd_table(&cnt);
+			uint32_t bsz = prepare_mtd_backup_map(mtd_idx);
+			if (bsz > 0 && (uint32_t)mtd_idx < cnt) {
+				static char hdr_extra[128];
+				bsnprintf(hdr_extra, sizeof(hdr_extra),
+					  "Content-Disposition: attachment; filename=\"mtd%d_%s.bin\"\r\n",
+					  mtd_idx, tbl[mtd_idx].name);
+				start_http_resp(c, 200, "application/octet-stream", hdr_extra,
+						NULL, bsz, mtd_idx);
+				return;
+			}
 		}
 	}
 
 	if (bw_strcmp(method, "POST") == 0 && bw_strcmp(path, "/api/rebuild_ubi") == 0) {
 		static char msg[160];
 		int rc = ubi_rebuild_partition(msg, sizeof(msg));
+		g_bkp_cached_mtd = -1;
+		g_bkp_cached_lidx = 0xffffffffU;
 		bsnprintf(json_buf, sizeof(json_buf),
 			  "{\"ok\":%s,\"msg\":\"%s\"}",
 			  rc == 0 ? "true" : "false", msg);
@@ -1219,6 +1256,8 @@ static void dispatch_http_request(struct tcp_conn *c)
 		}
 		rc = mtd8_flash_image((const uint8_t *)UPLOAD_BUF_ADDR,
 				      c->rx_content_len, msg, sizeof(msg));
+		g_bkp_cached_mtd = -1;
+		g_bkp_cached_lidx = 0xffffffffU;
 		bsnprintf(json_buf, sizeof(json_buf),
 			  "{\"ok\":%s,\"msg\":\"%s\"}",
 			  rc == 0 ? "true" : "false", msg);
@@ -1239,6 +1278,8 @@ static void dispatch_http_request(struct tcp_conn *c)
 		}
 		rc = bootweb_self_update((const uint8_t *)UPLOAD_BUF_ADDR,
 					 c->rx_content_len, msg, sizeof(msg));
+		g_bkp_cached_mtd = -1;
+		g_bkp_cached_lidx = 0xffffffffU;
 		bsnprintf(json_buf, sizeof(json_buf),
 			  "{\"ok\":%s,\"msg\":\"%s\"}",
 			  rc == 0 ? "true" : "false", msg);
@@ -1617,6 +1658,9 @@ void bootweb_server_run(const uint8_t mac[6], const char *sn)
 	bw_memcpy(g_mac, mac, 6);
 	bw_memset(g_conns, 0, sizeof(g_conns));
 	g_reboot_requested = 0;
+	g_bkp_cached_mtd = -1;
+	g_bkp_cached_lidx = 0xffffffffU;
+	bw_memset(g_bkp_map_ready, 0, sizeof(g_bkp_map_ready));
 
 	bprintf("[BootWeb] Starting HTTP Recovery Server (http://192.168.1.1/)...\n");
 

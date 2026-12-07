@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Toolless BootWeb + PonWrt Telnet installer for ZTE F7610U / F4610U.
-Connects to OEM Telnet (default 192.168.1.1:23), backs up mtd0..mtd6,
-flashes factory-ubi.bin to mtd8, installs BootWeb into mtd6, and sets
-the protected U-Boot env in mtd1+0xA0000.
+Toolless BootWeb + PonWrt Telnet installer for ZTE F7610U / F4610U / F7610M0.
+Connects to OEM Telnet (default 192.168.1.1:23), backs up critical OEM
+partitions, optionally flashes factory-ubi.bin (F7610U only), installs
+BootWeb into mtd6, and sets the protected U-Boot env in mtd1+0xA0000.
 """
 
 import argparse
@@ -18,15 +18,46 @@ import zlib
 
 RECV_PORT = 39527
 IAC, DONT, DO, WONT, WILL, SB, SE = 255, 254, 253, 252, 251, 250, 240
-MTD_NAMES = [
-    "bootrom",
-    "u-boot",
-    "others",
-    "parameter-tags",
-    "wlan",
-    "usercfg",
-    "middleware",
+BACKUP_F7610U = [
+    (0, "bootrom"),
+    (1, "u-boot"),
+    (2, "others"),
+    (3, "parameter-tags"),
+    (4, "wlan"),
+    (5, "usercfg"),
+    (6, "middleware"),
 ]
+BACKUP_F7610M0 = [
+    (13, "bootrom"),
+    (1, "u-boot"),
+    (2, "others"),
+    (3, "parameter_tags"),
+    (4, "wlan"),
+    (5, "usercfg"),
+    (6, "middle"),
+]
+
+
+def detect_oem_layout(mtd_txt: str) -> tuple[str, list[tuple[int, str]]]:
+    parts: dict[int, tuple[int, int, str]] = {}
+    for line in mtd_txt.splitlines():
+        m = re.match(r'^mtd(\d+):\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+"([^"]+)"', line.strip())
+        if m:
+            parts[int(m.group(1))] = (int(m.group(2), 16), int(m.group(3), 16), m.group(4))
+
+    if (parts.get(1) == (0x000e0000, 0x20000, "u-boot")
+            and parts.get(6) == (0x00100000, 0x20000, "middleware")
+            and parts.get(8) == (0x03000000, 0x20000, "kernel2")):
+        return "F7610U", BACKUP_F7610U
+
+    if (parts.get(1) == (0x000e0000, 0x20000, "u-boot")
+            and parts.get(6) == (0x00100000, 0x20000, "middle")
+            and parts.get(7) == (0x02300000, 0x20000, "kernel1")
+            and parts.get(8) == (0x02300000, 0x20000, "kernel2")
+            and parts.get(13) == (0x00020000, 0x20000, "bootrom")):
+        return "F7610M0", BACKUP_F7610M0
+
+    raise RuntimeError(f"Unexpected /proc/mtd layout:\n{mtd_txt}")
 
 
 class TelnetShell:
@@ -137,9 +168,9 @@ class TelnetShell:
 
 
 def inject_zx_recv(tn: TelnetShell, zx_recv_bytes: bytes) -> None:
-    rc, _ = tn.exec_cmd("rm -f /upgtempfile/zx_recv && : > /upgtempfile/zx_recv", timeout=8.0)
+    rc, _ = tn.exec_cmd("rm -f /tmp/zx_recv /upgtempfile/zx_recv && : > /tmp/zx_recv", timeout=8.0)
     if rc != 0:
-        raise RuntimeError("Failed creating /upgtempfile/zx_recv")
+        raise RuntimeError("Failed creating /tmp/zx_recv")
 
     for off in range(0, len(zx_recv_bytes), 96):
         chunk = zx_recv_bytes[off : off + 96]
@@ -151,13 +182,13 @@ def inject_zx_recv(tn: TelnetShell, zx_recv_bytes: bytes) -> None:
                 parts.append(chr(b))
             else:
                 parts.append(f"\\x{b:02x}")
-        parts.append("' >> /upgtempfile/zx_recv")
+        parts.append("' >> /tmp/zx_recv")
         rc, out = tn.exec_cmd("".join(parts), timeout=8.0)
         if rc != 0:
             raise RuntimeError(f"zx_recv chunk failed at off={off}: {out}")
 
     rc, out = tn.exec_cmd(
-        f"chmod 755 /upgtempfile/zx_recv && ls -l /upgtempfile/zx_recv && "
+        f"chmod 755 /tmp/zx_recv && ls -l /tmp/zx_recv && "
         f"iptables -D INPUT -p tcp --dport {RECV_PORT} -j ACCEPT 2>/dev/null || true; "
         f"iptables -I INPUT -p tcp --dport {RECV_PORT} -j ACCEPT 2>/dev/null || true",
         timeout=8.0,
@@ -166,11 +197,12 @@ def inject_zx_recv(tn: TelnetShell, zx_recv_bytes: bytes) -> None:
         raise RuntimeError(f"zx_recv size check failed: {out}")
 
 
-def push_file(tn: TelnetShell, host: str, remote_name: str, data: bytes) -> None:
+def push_file(tn: TelnetShell, host: str, remote_name: str, data: bytes, remote_dir: str = "/tmp") -> None:
     crc_hex = f"{zlib.crc32(data) & 0xFFFFFFFF:08x}"
+    remote_path = f"{remote_dir}/{remote_name}"
     rc, out = tn.exec_cmd(
         f"killall zx_recv 2>/dev/null || true; "
-        f"( /upgtempfile/zx_recv {RECV_PORT} /upgtempfile/{remote_name} </dev/null >/dev/null 2>&1 & )",
+        f"( /tmp/zx_recv {RECV_PORT} {remote_path} </dev/null >/dev/null 2>&1 & )",
         timeout=8.0,
     )
     if rc != 0:
@@ -210,8 +242,8 @@ def push_file(tn: TelnetShell, host: str, remote_name: str, data: bytes) -> None
 
 def pull_mtd_partition(tn: TelnetShell, host: str, mtd_idx: int, out_path: str) -> bytes:
     rc, out = tn.exec_cmd(
-        f"rm -f /upgtempfile/send.out; killall zx_bootweb_ctl 2>/dev/null || true; "
-        f"( /upgtempfile/zx_bootweb_ctl tcp-send {RECV_PORT} /dev/mtd{mtd_idx} >/upgtempfile/send.out 2>&1 & )",
+        f"rm -f /tmp/send.out; killall zx_bootweb_ctl 2>/dev/null || true; "
+        f"( /tmp/zx_bootweb_ctl tcp-send {RECV_PORT} /dev/mtd{mtd_idx} >/tmp/send.out 2>&1 & )",
         timeout=8.0,
     )
     if rc != 0:
@@ -237,9 +269,9 @@ def pull_mtd_partition(tn: TelnetShell, host: str, mtd_idx: int, out_path: str) 
     sock.close()
     data = b"".join(chunks)
 
-    # Wait briefly for device side to flush /upgtempfile/send.out
+    # Wait briefly for device side to flush /tmp/send.out
     time.sleep(0.1)
-    rc, s_out = tn.exec_cmd("cat /upgtempfile/send.out", timeout=8.0)
+    rc, s_out = tn.exec_cmd("cat /tmp/send.out", timeout=8.0)
     if rc != 0:
         raise RuntimeError(f"Failed reading send.out for mtd{mtd_idx}")
     crc_hex = f"{zlib.crc32(data) & 0xFFFFFFFF:08x}"
@@ -287,7 +319,7 @@ def wait_ponwrt_up(host: str, timeout_s: float = 120.0) -> float:
 def main() -> int:
     here = os.path.dirname(os.path.abspath(__file__))
     repo_root = os.path.dirname(here)
-    ap = argparse.ArgumentParser(description="Install BootWeb (and optional PonWrt UBI) on F7610U via OEM Telnet")
+    ap = argparse.ArgumentParser(description="Install BootWeb (and optional PonWrt UBI) on F7610U / F4610U / F7610M0 via OEM Telnet")
     ap.add_argument("--host", default="192.168.1.1")
     ap.add_argument("--port", type=int, default=23)
     ap.add_argument("--user", default="root")
@@ -330,29 +362,33 @@ def main() -> int:
     try:
         tn.login(args.user, args.password)
         rc, mtd_txt = tn.exec_cmd("cat /proc/mtd", timeout=8.0)
-        if rc != 0 or 'mtd1: 000e0000' not in mtd_txt or '"u-boot"' not in mtd_txt \
-                or 'mtd6: 00100000' not in mtd_txt or '"middleware"' not in mtd_txt \
-                or 'mtd8: 03000000' not in mtd_txt or '"kernel2"' not in mtd_txt:
-            raise RuntimeError(f"Unexpected /proc/mtd layout:\n{mtd_txt}")
-        print("[OK] Verified F7610U /proc/mtd (mtd1, mtd6, mtd8).")
+        if rc != 0:
+            raise RuntimeError(f"Failed reading /proc/mtd:\n{mtd_txt}")
+        model, backup_list = detect_oem_layout(mtd_txt)
+        if model == "F7610M0" and ubi_data is not None:
+            raise RuntimeError(
+                "F7610M0 OEM mtd8 starts at 0x02980000 (not 0x03680000). "
+                "Please install BootWeb without --ubi, then use BootWeb Web UI ('重建 UBI') to flash PonWrt."
+            )
+        print(f"[OK] Verified {model} /proc/mtd layout.")
 
         print(f"[2/6] Injecting zx_recv ({len(recv_data)} B) & pushing BootWeb tools ...")
         inject_zx_recv(tn, recv_data)
-        push_file(tn, args.host, "zx_bootweb_ctl", ctl_data)
-        push_file(tn, args.host, "bootweb.uImage", bw_data)
-        rc, out = tn.exec_cmd("chmod 755 /upgtempfile/zx_bootweb_ctl", timeout=5.0)
+        push_file(tn, args.host, "zx_bootweb_ctl", ctl_data, remote_dir="/tmp")
+        push_file(tn, args.host, "bootweb.uImage", bw_data, remote_dir="/tmp")
+        rc, out = tn.exec_cmd("chmod 755 /tmp/zx_bootweb_ctl", timeout=5.0)
         if rc != 0:
             raise RuntimeError(f"chmod zx_bootweb_ctl failed: {out}")
 
         if not args.skip_backup:
             os.makedirs(args.backup_dir, exist_ok=True)
-            print(f"[3/6] Backing up mtd1..mtd6 to {args.backup_dir} ...")
-            for idx, name in enumerate(MTD_NAMES):
-                if idx == 0:
-                    # OEM kernel blocks userspace read on /dev/mtd0 (bootrom)
-                    rc_chk, _ = tn.exec_cmd("md5sum /dev/mtd0 >/dev/null 2>&1", timeout=5.0)
+            print(f"[3/6] Backing up critical OEM partitions to {args.backup_dir} ...")
+            for idx, name in backup_list:
+                if name == "bootrom":
+                    # OEM kernel blocks userspace read on bootrom partition
+                    rc_chk, _ = tn.exec_cmd(f"md5sum /dev/mtd{idx} >/dev/null 2>&1", timeout=5.0)
                     if rc_chk != 0:
-                        print("  [SKIP] mtd0 (bootrom): read-protected by OEM kernel (untouched)")
+                        print(f"  [SKIP] mtd{idx} (bootrom): read-protected by OEM kernel (untouched)")
                         continue
                 dst = os.path.join(args.backup_dir, f"mtd{idx}_{name}.bin")
                 blob = pull_mtd_partition(tn, args.host, idx, dst)
@@ -362,11 +398,11 @@ def main() -> int:
                     if len(blob) != 0xE0000 or code_part.count(0xFF) == len(code_part):
                         raise RuntimeError("mtd1 backup looks invalid/erased!")
         else:
-            print("[3/6] Skipping mtd0..mtd6 backup (--skip-backup).")
+            print("[3/6] Skipping critical partition backup (--skip-backup).")
 
         if ubi_data is not None:
             print(f"[4/6] Pushing & flashing PonWrt UBI to mtd8 ({len(ubi_data)} B) ...")
-            push_file(tn, args.host, "ponwrt-factory-ubi.bin", ubi_data)
+            push_file(tn, args.host, "ponwrt-factory-ubi.bin", ubi_data, remote_dir="/upgtempfile")
             rc, out = tn.exec_cmd(
                 "ubiformat /dev/mtd8 -y -f /upgtempfile/ponwrt-factory-ubi.bin",
                 timeout=120.0,
@@ -378,28 +414,28 @@ def main() -> int:
             print("[4/6] Skipping mtd8 flash.")
 
         print("[5/6] Installing BootWeb to mtd6 and configuring mtd1+0xA0000 env ...")
-        rc, out = tn.exec_cmd("/upgtempfile/zx_bootweb_ctl install /upgtempfile/bootweb.uImage", timeout=30.0)
+        rc, out = tn.exec_cmd("/tmp/zx_bootweb_ctl install /tmp/bootweb.uImage", timeout=30.0)
         if rc != 0:
             raise RuntimeError(f"zx_bootweb_ctl install failed (rc={rc}):\n{out}")
         print(out.strip())
 
         if ubi_data is not None:
-            rc, m_out = tn.exec_cmd("/upgtempfile/zx_bootweb_ctl owrt", timeout=8.0)
+            rc, m_out = tn.exec_cmd("/tmp/zx_bootweb_ctl owrt", timeout=8.0)
             if rc != 0:
                 raise RuntimeError(f"zx_bootweb_ctl owrt failed (rc={rc}):\n{m_out}")
             expect_mode = "boot_mode: owrt"
         else:
             expect_mode = "boot_mode: bootweb"
 
-        rc, st_out = tn.exec_cmd("/upgtempfile/zx_bootweb_ctl status", timeout=8.0)
+        rc, st_out = tn.exec_cmd("/tmp/zx_bootweb_ctl status", timeout=8.0)
         if rc != 0 or expect_mode not in st_out or "bootweb: installed (mtd6)" not in st_out:
             raise RuntimeError(f"Post-install status check failed:\n{st_out}")
         print("[OK] zx_bootweb_ctl status:\n" + st_out.strip())
 
         tn.exec_cmd(
-            "rm -f /upgtempfile/zx_recv /upgtempfile/zx_bootweb_ctl "
-            "/upgtempfile/bootweb.uImage /upgtempfile/ponwrt-factory-ubi.bin "
-            "/upgtempfile/send.out",
+            "rm -f /tmp/zx_recv /tmp/zx_bootweb_ctl "
+            "/tmp/bootweb.uImage /tmp/send.out "
+            "/upgtempfile/ponwrt-factory-ubi.bin /upgtempfile/zx_recv",
             timeout=8.0,
         )
 

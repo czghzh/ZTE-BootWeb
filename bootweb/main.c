@@ -27,8 +27,8 @@ int bootweb_main(int argc, char *const argv[])
 		return -1;
 	}
 
-	bprintf("\n[BootWeb] ZTE F7610U / F4610U BootWeb %s (NAND ID=%02x %02x)\n",
-		BOOTWEB_VERSION, nand_id[0], nand_id[1]);
+	bprintf("\n[BootWeb] ZTE %s BootWeb %s (NAND ID=%02x %02x %02x)\n",
+		hw_get_model_name(), BOOTWEB_VERSION, nand_id[0], nand_id[1], nand_id[2]);
 
 	uboot_env_ensure_order();
 

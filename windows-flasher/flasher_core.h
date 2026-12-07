@@ -42,7 +42,7 @@ int flasher_check_status(const struct flasher_config *cfg,
 			 int *out_state);
 
 /* Install BootWeb (mtd6 + mtd1+0xA0000 env) from OEM Telnet and reboot into BootWeb.
- * If cfg->verify_only != 0, pushes and CRC32-verifies BootWeb assets then cleans /upgtempfile/
+ * If cfg->verify_only != 0, pushes and CRC32-verifies BootWeb assets then cleans /tmp/
  * without modifying Flash or rebooting.
  * Returns 0 on success, -1 on failure.
  */

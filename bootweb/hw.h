@@ -74,6 +74,9 @@
 #define ZXBW_MODE_OWRT		0U
 #define ZXBW_MODE_BOOTWEB	2U
 #define ZXBW_FLAG_UBI_REBUILT	0x01U
+#define ZXBW_BOARD_MASK		0x30U
+#define ZXBW_BOARD_F7610U	0x10U
+#define ZXBW_BOARD_F7610M0	0x20U
 
 struct zxbw_state {
 	uint32_t magic;
@@ -196,6 +199,8 @@ int nand_erase_block(uint32_t block);
 int nand_write_page(uint32_t block, uint32_t page, const uint8_t *buf);
 int nand_read_mtd_range(uint32_t mtd_idx, uint32_t offset, uint8_t *out, uint32_t len);
 const struct mtd_info_entry *get_mtd_table(uint32_t *count);
+int hw_is_f7610m0(void);
+const char *hw_get_model_name(void);
 
 /* UBI & Flash manager (ubi_flash.c) */
 int uboot_env_ensure_order(void);

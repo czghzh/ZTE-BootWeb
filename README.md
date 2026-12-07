@@ -1,6 +1,6 @@
-# ZTE-BootWeb — 中兴 F7610U / F4610U 裸机网页版 U-Boot 恢复台
+# ZTE-BootWeb — 中兴 F7610U / F4610U / F7610M0 裸机网页版 U-Boot 恢复台
 
-**ZTE-BootWeb** 是专为中兴光猫 **ZTE F7610U / F4610U**（主控 `ZX279131` 双核 Cortex-A53 @ 900 MHz，512 MiB DDR，256 MiB SPI-NAND）编写的**免拆机、裸机运行**极简引导器与 Web 恢复控制台（类 Breed / 网页不死 U-Boot 体验），以及配套的 Windows / Linux 免拆安装工具。
+**ZTE-BootWeb** 是专为中兴光猫 **ZTE F7610U / F4610U / F7610M0**（主控 `ZX279131` 双核 Cortex-A53 @ 900 MHz，512 MiB DDR，256 MiB SPI-NAND）编写的**免拆机、裸机运行**极简引导器与 Web 恢复控制台（类 Breed / 网页不死 U-Boot 体验），以及配套的 Windows / Linux 免拆安装工具。
 
 > 相关固件源码仓库：[czghzh/f7610u-ponwrt](https://github.com/czghzh/f7610u-ponwrt)
 
@@ -95,8 +95,8 @@ python3 bootweb/install_from_telnet.py --host 192.168.1.1
 ### 第二步：在 BootWeb 网页刷入系统固件
 
 1. 在浏览器打开 **`http://192.168.1.1/`**（如首次安装完工具已自动弹出，可直接使用）。
-2. **【首次刷机必做】** 如需留存原厂系统各分区，请先在页面下方 **「全部分区备份下载」** 逐个下载 `mtd0` ~ `mtd12`（尤其是即将被合并覆盖的 `mtd8` ~ `mtd12`），再点击页面「刷入 PonWrt」区域内的 **「重建 UBI」** 按钮并确认，等待约 5~10 秒至提示「重建 UBI 完成」（此后日常升级固件**无需**重复点击重建）。
-3. 点击文件选择框选取 PonWrt 固件（支持 `*-squashfs-sysupgrade.bin` 或 `*-squashfs-factory-ubi.bin`），再点击 **「上传并刷入固件」**。
+2. **【首次刷机必做】** 如需留存原厂系统各分区，请先在页面下方 **「全部分区备份下载」** 逐个下载 `mtd0` ~ `mtd12`（尤其是即将被合并覆盖的 `mtd8` ~ `mtd12`），再点击页面「刷入 OpenWrt」区域内的 **「重建 UBI」** 按钮并确认，等待约 5~10 秒至提示「重建 UBI 完成」（此后日常升级固件**无需**重复点击重建）。
+3. 点击文件选择框选取 OpenWrt 固件（支持 `*-squashfs-sysupgrade.bin` 或 `*-squashfs-factory-ubi.bin`），再点击 **「上传并刷入固件」**。
 4. 等待进度条走完并提示写入校验完成后，点击 **「立即重启设备」**，等待约 **55~65 秒**即可进入新系统。
 
 > **注意**：点击「重建 UBI」合并释放大空间后，原厂后端应用分区数据将被清空，设备变为纯粹的 **PonWrt 大空间单系统**（不再支持切回原厂系统）；但底层引导与 BootWeb 仍独立保护，如后续想彻底恢复原厂系统，可通过第一步备份好的 `mtd0`~`mtd6` 及原厂分区备份写回恢复。
@@ -163,16 +163,16 @@ make dist
 
 | 区域 / 分区 | 偏移范围 | 大小 | BootWeb 权限与用途 |
 | --- | --- | --- | --- |
-| `bootrom` (`mtd0`) | `0x00000000 .. 0x00020000` | 128 KiB | **严格只读**，硬件擦写函数拒绝访问 |
+| `bootrom` | `0x00000000 .. 0x00020000` | 128 KiB | **严格只读**，硬件擦写函数拒绝访问（F7610U 为 `mtd0`，F7610M0 原厂为 `mtd13`） |
 | `u-boot` 代码段 (`mtd1`) | `0x00020000 .. 0x000C0000` | 640 KiB | **严格只读**，保留原厂安全引导主体 |
-| `u-boot` 环境变量 (`mtd1+0xA0000`) | `0x000C0000 .. 0x00100000` | 256 KiB | 仅配置 `bootcmd`、`oemboot` 与 `.flags=bootcmd:sr` 护栏 |
-| `others` / `parameter-tags` / `wlan` / `usercfg` | `0x00100000 .. 0x00580000` | 4.5 MiB | **严格只读**，仅支持网页备份下载（含 Wi-Fi 校准与 MAC/SN） |
-| `middleware` (`mtd6`) | `0x00580000 .. 0x00680000` | 1 MiB | 前 512 KiB 存 `bootweb.uImage`，后 512 KiB 存 `zxbw_state` 启动状态 |
-| `kernel1` (`mtd7`) | `0x00680000 .. 0x03680000` | 48 MiB | **严格只读**，支持网页备份下载，保留不触碰 |
-| 统一 PonWrt UBI 区（原 `mtd8` ~ `mtd12`） | `0x03680000 .. 0x10000000` | 201.5 MiB | 重建 UBI 前支持 `mtd8` ~ `mtd12` 单独备份下载；点击「重建 UBI」后整段管理为单一连续 UBI（自动跳过硬件坏块） |
+| `u-boot` 环境变量 (`mtd1+0xA0000`) | `0x000C0000 .. 0x00100000` | 256 KiB | 仅配置 `bootcmd` 与 `.flags=bootcmd:sr` 护栏 |
+| `others` / `parameter-tags`(`parameter_tags`) / `wlan` / `usercfg` | `0x00100000 .. 0x00580000` | 4.5 MiB | **严格只读**，仅支持网页备份下载（含 Wi-Fi 校准与 MAC/SN） |
+| `middleware` / `middle` (`mtd6`) | `0x00580000 .. 0x00680000` | 1 MiB | 前 512 KiB 存 `bootweb.uImage`，后 512 KiB 存 `zxbw_state` 启动状态 |
+| `kernel1` (`mtd7`) | F7610U: `0x00680000 .. 0x03680000`<br>F7610M0: `0x00680000 .. 0x02980000` | 48 MiB / 35 MiB | **严格只读**，支持网页备份下载，保留不触碰 |
+| 统一 PonWrt UBI 区 | `0x03680000 .. 0x10000000` | 201.5 MiB | F7610U（13 分区 `mtd0~mtd12`）与 F7610M0（12 分区 `mtd0~mtd11`：`kernel2`/`osgi1`/`osgi2`/`plugin_data`）均支持重建 UBI 前逐个下载备份；点击「重建 UBI」后整段管理为单一连续 UBI（自动跳过硬件坏块） |
 
 ---
 
 ## 开源协议与免责声明
 
-本项目基于 **GNU General Public License v2.0**（详见 [LICENSE](LICENSE)）开源发布。刷机存在一定风险，请在刷写任何固件或执行「重建 UBI」前务必先在网页恢复台下载保存 `mtd0` ~ `mtd12` 分区备份；因个人操作不当造成的设备损坏需自行承担责任。
+本项目基于 **GNU General Public License v2.0**（详见 [LICENSE](LICENSE)）开源发布。刷机存在一定风险，请在刷写任何固件或执行「重建 UBI」前务必先在网页恢复台下载保存全部分区备份；因个人操作不当造成的设备损坏需自行承担责任。

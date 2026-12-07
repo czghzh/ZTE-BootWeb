@@ -206,7 +206,7 @@ function Test-PonWrtUp([string]$HostIp) {
 
 function Push-FileOut([TelnetClient]$Tn, [string]$HostIp, [string]$RemoteName, [byte[]]$Data) {
     $crc = Get-Crc32Hex $Data
-    $null = $Tn.Exec("killall zx_recv 2>/dev/null || true; ( /upgtempfile/zx_recv $RecvPort /upgtempfile/$RemoteName </dev/null >/dev/null 2>&1 & )", 8000)
+    $null = $Tn.Exec("killall zx_recv 2>/dev/null || true; ( /tmp/zx_recv $RecvPort /tmp/$RemoteName </dev/null >/dev/null 2>&1 & )", 8000)
     $tcp = $null
     for ($t = 0; $t -lt 25; $t++) {
         try {
@@ -253,7 +253,7 @@ function Wait-BootWebReady([string]$HostIp) {
 }
 
 Write-Host "==============================================================" -ForegroundColor Cyan
-Write-Host "  ZTE F7610U / F4610U 网页版 U-Boot (BootWeb) 一键刷机脚本" -ForegroundColor Cyan
+Write-Host "  ZTE F7610U / F4610U / F7610M0 网页版 U-Boot (BootWeb) 一键刷机脚本" -ForegroundColor Cyan
 Write-Host "==============================================================" -ForegroundColor Cyan
 
 $HostIp = Read-Host "光猫 IP (直接回车默认 192.168.1.1)"
@@ -297,7 +297,7 @@ if ($Choice -eq "3") {
     $RecvBytes = [System.Convert]::FromBase64String($RecvB64)
     $tn = [TelnetClient]::new($HostIp, 23)
     $tn.Login($User, $Pass)
-    $null = $tn.Exec("rm -f /upgtempfile/zx_recv && : > /upgtempfile/zx_recv", 5000)
+    $null = $tn.Exec("rm -f /tmp/zx_recv /upgtempfile/zx_recv && : > /tmp/zx_recv", 5000)
     for ($off = 0; $off -lt $RecvBytes.Length; $off += 96) {
         $chunk = [Math]::Min(96, $RecvBytes.Length - $off)
         $sb = New-Object System.Text.StringBuilder("printf '")
@@ -307,19 +307,19 @@ if ($Choice -eq "3") {
             elseif ($b -ge 32 -and $b -le 126 -and $b -ne 39 -and $b -ne 92) { [void]$sb.Append([char]$b) }
             else { [void]$sb.AppendFormat("\x{0:x2}", $b) }
         }
-        [void]$sb.Append("' >> /upgtempfile/zx_recv")
+        [void]$sb.Append("' >> /tmp/zx_recv")
         $r = $tn.Exec($sb.ToString(), 8000)
         if ($r.Code -ne 0) { $tn.Close(); throw "注入 zx_recv 失败" }
     }
-    $null = $tn.Exec("chmod 755 /upgtempfile/zx_recv && iptables -I INPUT -p tcp --dport $RecvPort -j ACCEPT 2>/dev/null || true", 8000)
+    $null = $tn.Exec("chmod 755 /tmp/zx_recv && iptables -I INPUT -p tcp --dport $RecvPort -j ACCEPT 2>/dev/null || true", 8000)
     $ctlBytes = [System.IO.File]::ReadAllBytes((Join-Path $SupportDir "zx_bootweb_ctl"))
     Push-FileOut $tn $HostIp "zx_bootweb_ctl" $ctlBytes
-    $st = $tn.Exec("chmod 755 /upgtempfile/zx_bootweb_ctl && /upgtempfile/zx_bootweb_ctl status", 8000)
+    $st = $tn.Exec("chmod 755 /tmp/zx_bootweb_ctl && /tmp/zx_bootweb_ctl status", 8000)
     if ($st.Output -notmatch "bootweb: installed") {
-        $null = $tn.Exec("rm -f /upgtempfile/zx_recv /upgtempfile/zx_bootweb_ctl", 5000)
+        $null = $tn.Exec("rm -f /tmp/zx_recv /tmp/zx_bootweb_ctl /upgtempfile/zx_recv", 5000)
         $tn.Close(); throw "未检测到 BootWeb 引导，请先执行选项 [1] 刷入。"
     }
-    $null = $tn.Exec("/upgtempfile/zx_bootweb_ctl bootweb && rm -f /upgtempfile/zx_recv /upgtempfile/zx_bootweb_ctl", 8000)
+    $null = $tn.Exec("/tmp/zx_bootweb_ctl bootweb && rm -f /tmp/zx_recv /tmp/zx_bootweb_ctl /upgtempfile/zx_recv", 8000)
     Write-Host "正在重启进入 BootWeb 网页恢复控制台（约 20~25 秒）..."
     $tn.WriteLine("sync; reboot")
     Start-Sleep -Seconds 2
@@ -341,11 +341,13 @@ $RecvBytes = [System.Convert]::FromBase64String($RecvB64)
 $tn = [TelnetClient]::new($HostIp, 23)
 $tn.Login($User, $Pass)
 $mtd = $tn.Exec("cat /proc/mtd", 8000)
-if ($mtd.Output -notmatch 'mtd1: 000e0000.*"u-boot"' -or $mtd.Output -notmatch 'mtd6: 00100000.*"middleware"' -or $mtd.Output -notmatch 'mtd8: 03000000.*"kernel2"') {
-    $tn.Close(); throw "安全校验失败：/proc/mtd 与 F7610U / F4610U 预期不符！`n$($mtd.Output)"
+$isU = ($mtd.Output -match 'mtd1: 000e0000.*"u-boot"') -and ($mtd.Output -match 'mtd6: 00100000.*"middleware"') -and ($mtd.Output -match 'mtd8: 03000000.*"kernel2"')
+$isM0 = ($mtd.Output -match 'mtd1: 000e0000.*"u-boot"') -and ($mtd.Output -match 'mtd6: 00100000.*"middle"') -and ($mtd.Output -match 'mtd7: 02300000.*"kernel1"') -and ($mtd.Output -match 'mtd8: 02300000.*"kernel2"')
+if (-not ($isU -or $isM0)) {
+    $tn.Close(); throw "安全校验失败：/proc/mtd 与 F7610U / F4610U / F7610M0 预期不符！`n$($mtd.Output)"
 }
 Write-Host "[1/3] 注入高速接收器 zx_recv..."
-$null = $tn.Exec("rm -f /upgtempfile/zx_recv && : > /upgtempfile/zx_recv", 5000)
+$null = $tn.Exec("rm -f /tmp/zx_recv /upgtempfile/zx_recv && : > /tmp/zx_recv", 5000)
 for ($off = 0; $off -lt $RecvBytes.Length; $off += 96) {
     $chunk = [Math]::Min(96, $RecvBytes.Length - $off)
     $sb = New-Object System.Text.StringBuilder("printf '")
@@ -355,11 +357,11 @@ for ($off = 0; $off -lt $RecvBytes.Length; $off += 96) {
         elseif ($b -ge 32 -and $b -le 126 -and $b -ne 39 -and $b -ne 92) { [void]$sb.Append([char]$b) }
         else { [void]$sb.AppendFormat("\x{0:x2}", $b) }
     }
-    [void]$sb.Append("' >> /upgtempfile/zx_recv")
+    [void]$sb.Append("' >> /tmp/zx_recv")
     $r = $tn.Exec($sb.ToString(), 8000)
     if ($r.Code -ne 0) { $tn.Close(); throw "注入 zx_recv 失败" }
 }
-$null = $tn.Exec("chmod 755 /upgtempfile/zx_recv && iptables -I INPUT -p tcp --dport $RecvPort -j ACCEPT 2>/dev/null || true", 8000)
+$null = $tn.Exec("chmod 755 /tmp/zx_recv && iptables -I INPUT -p tcp --dport $RecvPort -j ACCEPT 2>/dev/null || true", 8000)
 
 Write-Host "[2/3] 推送 BootWeb 引导组件（带 CRC32 校验）并安装到 mtd6..."
 foreach ($name in @("bootweb.uImage", "zx_bootweb_ctl")) {
@@ -367,11 +369,11 @@ foreach ($name in @("bootweb.uImage", "zx_bootweb_ctl")) {
     Push-FileOut $tn $HostIp $name $bytes
 }
 
-$inst = $tn.Exec("chmod 755 /upgtempfile/zx_bootweb_ctl && /upgtempfile/zx_bootweb_ctl install /upgtempfile/bootweb.uImage", 30000)
+$inst = $tn.Exec("chmod 755 /tmp/zx_bootweb_ctl && /tmp/zx_bootweb_ctl install /tmp/bootweb.uImage", 30000)
 if ($inst.Code -ne 0) { $tn.Close(); throw "安装 BootWeb 失败:`n$($inst.Output)" }
-$st = $tn.Exec("/upgtempfile/zx_bootweb_ctl status", 8000)
+$st = $tn.Exec("/tmp/zx_bootweb_ctl status", 8000)
 Write-Host $st.Output
-$null = $tn.Exec("rm -f /upgtempfile/zx_recv /upgtempfile/bootweb.uImage /upgtempfile/zx_bootweb_ctl", 5000)
+$null = $tn.Exec("rm -f /tmp/zx_recv /tmp/bootweb.uImage /tmp/zx_bootweb_ctl /upgtempfile/zx_recv", 5000)
 if ($st.Output -notmatch "boot_mode: bootweb" -or $st.Output -notmatch "bootweb: installed") { $tn.Close(); throw "zx_bootweb_ctl status 校验异常" }
 
 Write-Host "[3/3] 正在重启设备，约 20~25 秒后将自动进入 BootWeb 网页刷机台..."

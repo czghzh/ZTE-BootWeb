@@ -608,26 +608,29 @@ static int is_writable_block(uint32_t block)
 int nand_init(uint8_t id_out[4])
 {
 	uint8_t cfg = 0;
+	uint8_t need = 0x10U;
 
 	/* Enable SPIFC wclk & pclk */
 	mmio_w32(LSP0CRPM_BASE + 0x3cU, mmio_r32(LSP0CRPM_BASE + 0x3cU) | 0xc0U);
 	udelay(10);
 
 	bw_memset(id_out, 0, 4);
-	if (spifc_exec(0x9f, 1, 0x00, 0, 0, NULL, id_out, 2) != 0)
+	if (spifc_exec(0x9f, 1, 0x00, 0, 0, NULL, id_out, 3) != 0)
 		return -1;
 	if (id_out[0] == 0x00U || id_out[0] == 0xffU) {
-		if (spifc_exec(0x9f, 0, 0, 1, 0, NULL, id_out, 2) != 0)
+		if (spifc_exec(0x9f, 0, 0, 1, 0, NULL, id_out, 3) != 0)
 			return -1;
 	}
 
-	/* Unlock all blocks & ensure internal ECC is enabled */
+	/* Unlock all blocks & ensure internal ECC (and Winbond BUF=1) is enabled */
 	if (spinand_set_feature(0xa0, 0x00) != 0)
 		return -1;
 	if (spinand_get_feature(0xb0, &cfg) != 0)
 		return -1;
-	if (!(cfg & 0x10U))
-		spinand_set_feature(0xb0, cfg | 0x10U);
+	if (id_out[0] == 0xefU)
+		need = 0x18U;
+	if ((cfg & need) != need)
+		spinand_set_feature(0xb0, cfg | need);
 
 	return 0;
 }
@@ -707,9 +710,9 @@ int nand_write_page(uint32_t block, uint32_t page, const uint8_t *buf)
 	}
 
 	row_addr = block * NAND_PAGES_PER_BLK + page;
-	if (spifc_exec(0x02, 2, 0, 0, 1, buf, NULL, NAND_PAGE_SIZE) != 0)
-		return -1;
 	if (spinand_write_enable() != 0)
+		return -1;
+	if (spifc_exec(0x02, 2, 0, 0, 1, buf, NULL, NAND_PAGE_SIZE) != 0)
 		return -1;
 	if (spifc_exec(0x10, 3, row_addr, 0, 0, NULL, NULL, 0) != 0)
 		return -1;
@@ -722,7 +725,7 @@ int nand_write_page(uint32_t block, uint32_t page, const uint8_t *buf)
 	return 0;
 }
 
-static const struct mtd_info_entry g_mtd_table[13] = {
+static const struct mtd_info_entry g_mtd_table_f7610u[13] = {
 	{ "bootrom",        0x0000000U, 0x0020000U },
 	{ "u-boot",         0x0020000U, 0x00e0000U },
 	{ "others",         0x0100000U, 0x0080000U },
@@ -738,26 +741,95 @@ static const struct mtd_info_entry g_mtd_table[13] = {
 	{ "plugin_data",    0x9e80000U, 0x6180000U },
 };
 
+static const struct mtd_info_entry g_mtd_table_f7610m0[12] = {
+	{ "bootrom",        0x0000000U, 0x0020000U },
+	{ "u-boot",         0x0020000U, 0x00e0000U },
+	{ "others",         0x0100000U, 0x0080000U },
+	{ "parameter_tags", 0x0180000U, 0x0100000U },
+	{ "wlan",           0x0280000U, 0x0100000U },
+	{ "usercfg",        0x0380000U, 0x0200000U },
+	{ "middle",         0x0580000U, 0x0100000U },
+	{ "kernel1",        0x0680000U, 0x2300000U },
+	{ "kernel2",        0x2980000U, 0x2300000U },
+	{ "osgi1",          0x4c80000U, 0x3900000U },
+	{ "osgi2",          0x8580000U, 0x3900000U },
+	{ "plugin_data",    0xbe80000U, 0x4180000U },
+};
+
+int hw_is_f7610m0(void)
+{
+	static int s_is_m0 = -1;
+	static uint8_t pg[NAND_PAGE_SIZE];
+	struct zxbw_state st;
+	uint32_t blk;
+
+	if (s_is_m0 >= 0)
+		return s_is_m0;
+
+	/* Detect OEM kernel1 partition size in ZTE firmware header at 0x00680000 */
+	for (blk = 52U; blk < 60U; blk++) {
+		if (nand_block_is_bad(blk))
+			continue;
+		if (nand_read_page(blk, 0, pg) == 0 &&
+		    le32_r(pg + 0) == 0x99999999U &&
+		    le32_r(pg + 4) == 0x44444444U &&
+		    le32_r(pg + 8) == 0x55555555U &&
+		    le32_r(pg + 12) == 0xaaaaaaaaU &&
+		    le32_r(pg + 0x160U) == 0x00680000U) {
+			uint32_t k1_sz = le32_r(pg + 0x164U);
+			if (k1_sz == 0x02300000U) {
+				s_is_m0 = 1;
+				return s_is_m0;
+			}
+			if (k1_sz == 0x03000000U) {
+				s_is_m0 = 0;
+				return s_is_m0;
+			}
+		}
+		break;
+	}
+
+	if (zxbw_load_state(&st) == 0 &&
+	    (st.reserved0 & ZXBW_BOARD_MASK) == ZXBW_BOARD_F7610M0) {
+		s_is_m0 = 1;
+	} else {
+		s_is_m0 = 0;
+	}
+	return s_is_m0;
+}
+
+const char *hw_get_model_name(void)
+{
+	return hw_is_f7610m0() ? "F7610M0 (256MB)" : "F7610U / F4610U (256MB)";
+}
+
 const struct mtd_info_entry *get_mtd_table(uint32_t *count)
 {
+	if (hw_is_f7610m0()) {
+		if (count)
+			*count = 12U;
+		return g_mtd_table_f7610m0;
+	}
 	if (count)
-		*count = 13;
-	return g_mtd_table;
+		*count = 13U;
+	return g_mtd_table_f7610u;
 }
 
 int nand_read_mtd_range(uint32_t mtd_idx, uint32_t offset, uint8_t *out, uint32_t len)
 {
 	static uint8_t page_buf[NAND_PAGE_SIZE];
+	uint32_t cnt = 0;
+	const struct mtd_info_entry *tbl = get_mtd_table(&cnt);
 	uint32_t start_blk, end_blk, cur_blk;
 	uint32_t logical_off = 0, copied = 0;
 
-	if (mtd_idx >= 13)
+	if (mtd_idx >= cnt)
 		return -1;
-	if (offset + len > g_mtd_table[mtd_idx].size)
+	if (offset + len > tbl[mtd_idx].size)
 		return -1;
 
-	start_blk = g_mtd_table[mtd_idx].offset / NAND_BLOCK_SIZE;
-	end_blk = (g_mtd_table[mtd_idx].offset + g_mtd_table[mtd_idx].size) / NAND_BLOCK_SIZE;
+	start_blk = tbl[mtd_idx].offset / NAND_BLOCK_SIZE;
+	end_blk = (tbl[mtd_idx].offset + tbl[mtd_idx].size) / NAND_BLOCK_SIZE;
 
 	for (cur_blk = start_blk; cur_blk < end_blk && copied < len; cur_blk++) {
 		uint32_t pg;

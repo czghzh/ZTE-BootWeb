@@ -462,7 +462,7 @@ static int upload_zx_recv(struct telnet_conn *tn, const struct flasher_callbacks
 		return -1;
 
 	emit_log(cb, "[1/4] 正在注入免防火墙高速传输组件 zx_recv (%u 字节)...", (unsigned)zr->size);
-	if (tn_exec(tn, "rm -f /upgtempfile/zx_recv && : > /upgtempfile/zx_recv",
+	if (tn_exec(tn, "rm -f /tmp/zx_recv /upgtempfile/zx_recv && : > /tmp/zx_recv",
 		    5000, out, sizeof(out), &rc, NULL, NULL) != 0 || rc != 0)
 		return -1;
 
@@ -484,7 +484,7 @@ static int upload_zx_recv(struct telnet_conn *tn, const struct flasher_callbacks
 				pos += (size_t)snprintf(cmd + pos, sizeof(cmd) - pos, "\\x%02x", b);
 			}
 		}
-		snprintf(cmd + pos, sizeof(cmd) - pos, "' >> /upgtempfile/zx_recv");
+		snprintf(cmd + pos, sizeof(cmd) - pos, "' >> /tmp/zx_recv");
 		if (tn_exec(tn, cmd, 8000, out, sizeof(out), &rc, NULL, NULL) != 0 || rc != 0) {
 			emit_log(cb, "注入 zx_recv 分片失败 (off=%u rc=%d)", (unsigned)off, rc);
 			return -1;
@@ -493,7 +493,7 @@ static int upload_zx_recv(struct telnet_conn *tn, const struct flasher_callbacks
 	}
 
 	snprintf(cmd, sizeof(cmd),
-		 "chmod 755 /upgtempfile/zx_recv && ls -l /upgtempfile/zx_recv && "
+		 "chmod 755 /tmp/zx_recv && ls -l /tmp/zx_recv && "
 		 "iptables -D INPUT -p tcp --dport %d -j ACCEPT 2>/dev/null || true; "
 		 "iptables -I INPUT -p tcp --dport %d -j ACCEPT 2>/dev/null || true",
 		 FLASHER_RECV_PORT, FLASHER_RECV_PORT);
@@ -528,7 +528,7 @@ static int push_buf_via_zx_recv(struct telnet_conn *tn,
 
 	snprintf(cmd, sizeof(cmd),
 		 "killall zx_recv 2>/dev/null || true; "
-		 "( /upgtempfile/zx_recv %d /upgtempfile/%s </dev/null >/dev/null 2>&1 & )",
+		 "( /tmp/zx_recv %d /tmp/%s </dev/null >/dev/null 2>&1 & )",
 		 FLASHER_RECV_PORT, remote_name);
 	if (tn_exec(tn, cmd, 8000, out, sizeof(out), &rc, NULL, NULL) != 0 || rc != 0) {
 		emit_log(cb, "启动接收进程失败: %s", remote_name);
@@ -619,6 +619,32 @@ static int probe_http_bootweb(const char *host)
 	return strstr(resp, "BootWeb") != NULL ? 1 : 0;
 }
 
+static int check_oem_mtd_table(const char *out, const char **detected_model)
+{
+	int has_ub = strstr(out, "mtd1: 000e0000") != NULL && strstr(out, "\"u-boot\"") != NULL;
+	int is_u = has_ub &&
+		   strstr(out, "mtd6: 00100000") != NULL && strstr(out, "\"middleware\"") != NULL &&
+		   strstr(out, "mtd8: 03000000") != NULL && strstr(out, "\"kernel2\"") != NULL;
+	int is_m0 = has_ub &&
+		    strstr(out, "mtd6: 00100000") != NULL && strstr(out, "\"middle\"") != NULL &&
+		    strstr(out, "mtd7: 02300000") != NULL && strstr(out, "\"kernel1\"") != NULL &&
+		    strstr(out, "mtd8: 02300000") != NULL && strstr(out, "\"kernel2\"") != NULL;
+
+	if (is_m0) {
+		if (detected_model)
+			*detected_model = "F7610M0";
+		return 0;
+	}
+	if (is_u) {
+		if (detected_model)
+			*detected_model = "F7610U / F4610U";
+		return 0;
+	}
+	if (detected_model)
+		*detected_model = NULL;
+	return -1;
+}
+
 static int probe_http_ponwrt(const char *host)
 {
 	char resp[1024];
@@ -675,13 +701,12 @@ int flasher_check_status(const struct flasher_config *cfg,
 
 	emit_log(cb, "已登录原厂系统 Telnet，正在检查内核与分区表...");
 	if (tn_exec(&tn, "uname -a; cat /proc/mtd", 8000, out, sizeof(out), &rc, NULL, NULL) == 0) {
-		int has_ub = strstr(out, "mtd1: 000e0000") != NULL && strstr(out, "\"u-boot\"") != NULL;
-		int has_mw = strstr(out, "mtd6: 00100000") != NULL && strstr(out, "\"middleware\"") != NULL;
-		int has_k2 = strstr(out, "mtd8: 03000000") != NULL && strstr(out, "\"kernel2\"") != NULL;
-		emit_log(cb, "原厂分区校验: u-boot=%s, middleware=%s, kernel2=%s",
-			 has_ub ? "正常" : "缺失!",
-			 has_mw ? "正常" : "缺失!",
-			 has_k2 ? "正常" : "缺失!");
+		const char *model = NULL;
+		if (check_oem_mtd_table(out, &model) == 0) {
+			emit_log(cb, "原厂分区校验: 识别为 ZTE %s（u-boot / mtd6 / kernel1 / kernel2 正常）", model);
+		} else {
+			emit_log(cb, "原厂分区校验: 与已知 F7610U / F4610U / F7610M0 分区布局不符!\n%s", out);
+		}
 	}
 	tn_close(&tn);
 	return 0;
@@ -731,15 +756,16 @@ int flasher_install_bootweb(const struct flasher_config *cfg,
 		return -1;
 
 	/* Verify MTD partition layout strictly before writing anything */
-	if (tn_exec(&tn, "cat /proc/mtd", 8000, out, sizeof(out), &rc, NULL, NULL) != 0 ||
-	    !strstr(out, "mtd1: 000e0000") || !strstr(out, "\"u-boot\"") ||
-	    !strstr(out, "mtd6: 00100000") || !strstr(out, "\"middleware\"") ||
-	    !strstr(out, "mtd8: 03000000") || !strstr(out, "\"kernel2\"")) {
-		emit_log(cb, "安全校验拦截：设备 MTD 分区表与 F7610U / F4610U 预期不符，已中止操作！\n%s", out);
-		tn_close(&tn);
-		return -1;
+	{
+		const char *model = NULL;
+		if (tn_exec(&tn, "cat /proc/mtd", 8000, out, sizeof(out), &rc, NULL, NULL) != 0 ||
+		    check_oem_mtd_table(out, &model) != 0) {
+			emit_log(cb, "安全校验拦截：设备 MTD 分区表与 F7610U / F4610U / F7610M0 预期不符，已中止操作！\n%s", out);
+			tn_close(&tn);
+			return -1;
+		}
+		emit_log(cb, "设备 MTD 安全校验通过（已识别为 %s：mtd1=u-boot, mtd6, kernel1/2 完整）", model);
 	}
-	emit_log(cb, "设备 MTD 安全校验通过（mtd1=u-boot, mtd6=middleware, mtd8=kernel2）");
 
 	emit_prog(cb, 15, "正在注入高速接收器 zx_recv...");
 	if (upload_zx_recv(&tn, cb) != 0) {
@@ -759,7 +785,7 @@ int flasher_install_bootweb(const struct flasher_config *cfg,
 
 	if (cfg->verify_only) {
 		emit_log(cb, "[干跑模式] 所有文件传输与 CRC32 校验 100%% 通过，正在清理临时文件...");
-		tn_exec(&tn, "rm -f /upgtempfile/zx_recv /upgtempfile/bootweb.uImage /upgtempfile/zx_bootweb_ctl",
+		tn_exec(&tn, "rm -f /tmp/zx_recv /tmp/bootweb.uImage /tmp/zx_bootweb_ctl /upgtempfile/zx_recv",
 			8000, out, sizeof(out), &rc, NULL, NULL);
 		tn_close(&tn);
 		emit_prog(cb, 100, "协议传输与 CRC32 校验测试通过");
@@ -769,27 +795,27 @@ int flasher_install_bootweb(const struct flasher_config *cfg,
 	emit_prog(cb, 65, "正在将 BootWeb 写入 mtd6 并配置 U-Boot 引导项...");
 	emit_log(cb, "正在将 BootWeb 安装到 mtd6 并配置 U-Boot 引导保护（切勿断电）...");
 	if (tn_exec(&tn,
-		    "chmod 755 /upgtempfile/zx_bootweb_ctl && "
-		    "/upgtempfile/zx_bootweb_ctl install /upgtempfile/bootweb.uImage",
+		    "chmod 755 /tmp/zx_bootweb_ctl && "
+		    "/tmp/zx_bootweb_ctl install /tmp/bootweb.uImage",
 		    30000, out, sizeof(out), &rc, NULL, NULL) != 0 || rc != 0) {
 		emit_log(cb, "安装失败 (rc=%d):\n%s", rc, out);
-		tn_exec(&tn, "rm -f /upgtempfile/zx_recv /upgtempfile/bootweb.uImage /upgtempfile/zx_bootweb_ctl",
+		tn_exec(&tn, "rm -f /tmp/zx_recv /tmp/bootweb.uImage /tmp/zx_bootweb_ctl /upgtempfile/zx_recv",
 			5000, out, sizeof(out), &rc, NULL, NULL);
 		tn_close(&tn);
 		return -1;
 	}
 	emit_log(cb, "%s", out);
 
-	if (tn_exec(&tn, "/upgtempfile/zx_bootweb_ctl status", 8000, out, sizeof(out), &rc, NULL, NULL) != 0 ||
+	if (tn_exec(&tn, "/tmp/zx_bootweb_ctl status", 8000, out, sizeof(out), &rc, NULL, NULL) != 0 ||
 	    !strstr(out, "boot_mode: bootweb") || !strstr(out, "bootweb: installed")) {
 		emit_log(cb, "安装后状态校验异常:\n%s", out);
-		tn_exec(&tn, "rm -f /upgtempfile/zx_recv /upgtempfile/bootweb.uImage /upgtempfile/zx_bootweb_ctl",
+		tn_exec(&tn, "rm -f /tmp/zx_recv /tmp/bootweb.uImage /tmp/zx_bootweb_ctl /upgtempfile/zx_recv",
 			5000, out, sizeof(out), &rc, NULL, NULL);
 		tn_close(&tn);
 		return -1;
 	}
 	emit_log(cb, "BootWeb 安装校验通过:\n%s", out);
-	tn_exec(&tn, "rm -f /upgtempfile/zx_recv /upgtempfile/bootweb.uImage /upgtempfile/zx_bootweb_ctl",
+	tn_exec(&tn, "rm -f /tmp/zx_recv /tmp/bootweb.uImage /tmp/zx_bootweb_ctl /upgtempfile/zx_recv",
 		5000, out, sizeof(out), &rc, NULL, NULL);
 
 	emit_prog(cb, 75, "正在重启设备进入 BootWeb 网页恢复控制台...");
@@ -829,18 +855,18 @@ int flasher_enter_bootweb(const struct flasher_config *cfg,
 		return -1;
 	}
 
-	if (tn_exec(&tn, "chmod 755 /upgtempfile/zx_bootweb_ctl && /upgtempfile/zx_bootweb_ctl status",
+	if (tn_exec(&tn, "chmod 755 /tmp/zx_bootweb_ctl && /tmp/zx_bootweb_ctl status",
 		    8000, out, sizeof(out), &rc, NULL, NULL) != 0 ||
 	    !strstr(out, "bootweb: installed")) {
 		emit_log(cb, "该设备尚未安装 BootWeb 引导，请先点击「一键刷入 BootWeb 引导」。");
-		tn_exec(&tn, "rm -f /upgtempfile/zx_recv /upgtempfile/zx_bootweb_ctl",
+		tn_exec(&tn, "rm -f /tmp/zx_recv /tmp/zx_bootweb_ctl /upgtempfile/zx_recv",
 			5000, out, sizeof(out), &rc, NULL, NULL);
 		tn_close(&tn);
 		return -1;
 	}
 
 	emit_prog(cb, 60, "正在设置下次启动进入 BootWeb...");
-	if (tn_exec(&tn, "/upgtempfile/zx_bootweb_ctl bootweb && rm -f /upgtempfile/zx_recv /upgtempfile/zx_bootweb_ctl",
+	if (tn_exec(&tn, "/tmp/zx_bootweb_ctl bootweb && rm -f /tmp/zx_recv /tmp/zx_bootweb_ctl /upgtempfile/zx_recv",
 		    8000, out, sizeof(out), &rc, NULL, NULL) != 0 || rc != 0) {
 		emit_log(cb, "设置 BootWeb 启动标志失败:\n%s", out);
 		tn_close(&tn);

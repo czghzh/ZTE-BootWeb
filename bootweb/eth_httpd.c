@@ -1152,7 +1152,7 @@ static int ci_prefix(const char *s, const char *p)
 
 static void dispatch_http_request(struct tcp_conn *c)
 {
-	static char json_buf[512];
+	static char json_buf[1536];
 	const char *req = (const char *)c->rx_hdr;
 	char method[8], path[96];
 	uint32_t i = 0, j = 0;
@@ -1177,20 +1177,36 @@ static void dispatch_http_request(struct tcp_conn *c)
 
 	if (bw_strcmp(method, "GET") == 0 && bw_strcmp(path, "/api/info") == 0) {
 		int ubi_ready = 0, fw_ok = 0;
-		uint32_t bad = 0, kbytes = 0, avg_ec = 0;
+		uint32_t bad = 0, kbytes = 0, avg_ec = 0, cnt = 0, p;
+		const struct mtd_info_entry *tbl = get_mtd_table(&cnt);
+		int pos;
+
 		ubi_get_status(&ubi_ready, &fw_ok, &bad, &kbytes, &avg_ec);
-		bsnprintf(json_buf, sizeof(json_buf),
-			  "{\"model\":\"F7610U (256MB)\","
-			  "\"version\":\"%s\","
-			  "\"ubi_ready\":%s,"
-			  "\"fw_ok\":%s,"
-			  "\"kernel_bytes\":%u,"
-			  "\"bad_blocks\":%u,"
-			  "\"avg_ec\":%u}",
-			  BOOTWEB_VERSION,
-			  ubi_ready ? "true" : "false",
-			  fw_ok ? "true" : "false",
-			  kbytes, bad, avg_ec);
+		pos = bsnprintf(json_buf, sizeof(json_buf),
+				"{\"model\":\"%s\","
+				"\"version\":\"%s\","
+				"\"ubi_ready\":%s,"
+				"\"fw_ok\":%s,"
+				"\"kernel_bytes\":%u,"
+				"\"bad_blocks\":%u,"
+				"\"avg_ec\":%u,"
+				"\"parts\":[",
+				hw_get_model_name(),
+				BOOTWEB_VERSION,
+				ubi_ready ? "true" : "false",
+				fw_ok ? "true" : "false",
+				kbytes, bad, avg_ec);
+		if (pos < 0 || (size_t)pos >= sizeof(json_buf))
+			pos = (int)sizeof(json_buf) - 1;
+		for (p = 0U; p < cnt && (size_t)pos + 64U < sizeof(json_buf); p++) {
+			int n = bsnprintf(json_buf + pos, sizeof(json_buf) - (size_t)pos,
+					  "%s{\"idx\":%u,\"name\":\"%s\",\"size\":%u}",
+					  p ? "," : "", p, tbl[p].name, tbl[p].size);
+			if (n <= 0 || (size_t)(pos + n) >= sizeof(json_buf))
+				break;
+			pos += n;
+		}
+		bsnprintf(json_buf + pos, sizeof(json_buf) - (size_t)pos, "]}");
 		start_http_resp(c, 200, "application/json", NULL,
 				(const uint8_t *)json_buf, (uint32_t)bw_strlen(json_buf), -1);
 		return;

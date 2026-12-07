@@ -163,7 +163,7 @@ void zxbw_get_identity(uint8_t mac[6], char sn[32])
 	if (st.sn[0]) {
 		bw_strlcpy(sn, st.sn, 32);
 	} else {
-		bw_strlcpy(sn, "ZTE-F7610U", 32);
+		bw_strlcpy(sn, hw_is_f7610m0() ? "ZTE-F7610M0" : "ZTE-F7610U", 32);
 	}
 }
 
@@ -1331,6 +1331,22 @@ int bootweb_self_update(const uint8_t *img, size_t img_len, char *msg_buf, size_
 
 	bprintf("[BootWeb] Self-updating BootWeb (%u bytes, %u blocks)...\n",
 		(unsigned)img_len, need_blks);
+
+	if (good_cnt > need_blks) {
+		uint32_t test_blk = good_blks[good_cnt - 1];
+		uint32_t take = ((uint32_t)img_len > NAND_PAGE_SIZE) ? NAND_PAGE_SIZE : (uint32_t)img_len;
+
+		bw_memset(pg, 0xff, NAND_PAGE_SIZE);
+		bw_memcpy(pg, img, take);
+		if (nand_erase_block(test_blk) != 0 ||
+		    nand_write_page(test_blk, 0, pg) != 0 ||
+		    nand_read_page(test_blk, 0, vpg) != 0 ||
+		    bw_memcmp(pg, vpg, NAND_PAGE_SIZE) != 0 ||
+		    nand_erase_block(test_blk) != 0) {
+			bsnprintf(msg_buf, msg_sz, "闪存写入预检失败 (%u)，原引导未受影响", test_blk);
+			return -1;
+		}
+	}
 
 	for (b = 0; b < need_blks; b++) {
 		uint32_t blk = good_blks[b];

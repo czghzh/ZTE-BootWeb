@@ -8,7 +8,13 @@
 
 ## 界面预览
 
-![ZTE F7610U / F4610U BootWeb v2.0 网页恢复台](docs/bootweb-ui.jpg)
+### 1. Windows 一键刷机工具
+
+![ZTE F7610U / F4610U / F7610M0 Windows 一键刷机工具](docs/windows-flasher-ui.png)
+
+### 2. ZTE BootWeb 网页恢复台
+
+![ZTE BootWeb 恢复台](docs/bootweb-ui.jpg)
 
 ---
 
@@ -35,7 +41,8 @@
 ZTE-BootWeb/
 ├── Makefile                    # 顶层一键构建与打包入口
 ├── docs/
-│   └── bootweb-ui.jpg          # BootWeb v2.0 网页恢复台实拍截图
+│   ├── bootweb-ui.jpg          # ZTE BootWeb 网页恢复台实拍截图
+│   └── windows-flasher-ui.png  # Windows 一键刷机工具界面截图
 ├── bootweb/                    # AArch64 裸机恢复控制台与控制工具源码
 │   ├── start.S                 # 入口上下文保存、栈切换、BSS 清零、Cache/Timer 汇编原语
 │   ├── bootweb.ld              # 链接脚本（加载/运行基址 0x8f000000）

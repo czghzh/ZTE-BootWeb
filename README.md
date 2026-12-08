@@ -1,4 +1,4 @@
-# ZTE-BootWeb — ZTE-网页版 U-Boot 恢复台
+# ZTE-BootWeb —  U-Boot 恢复台
 
 **ZTE-BootWeb** 是专为ZTE光猫 **ZTE F7610U / F4610U / F7610M0**（主控 `ZX279131` 双核 Cortex-A53 @ 900 MHz，512 MiB DDR，256 MiB SPI-NAND）编写的**免拆机、裸机运行**极简引导器与 Web 恢复控制台（类 Breed / 网页不死 U-Boot 体验），以及配套的 Windows / Linux 免拆安装工具。
 

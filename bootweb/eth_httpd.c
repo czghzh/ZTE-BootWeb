@@ -1187,6 +1187,7 @@ static void dispatch_http_request(struct tcp_conn *c)
 				"\"version\":\"%s\","
 				"\"ubi_ready\":%s,"
 				"\"fw_ok\":%s,"
+				"\"oem_k1_ok\":%s,"
 				"\"kernel_bytes\":%u,"
 				"\"bad_blocks\":%u,"
 				"\"avg_ec\":%u,"
@@ -1195,6 +1196,7 @@ static void dispatch_http_request(struct tcp_conn *c)
 				BOOTWEB_VERSION,
 				ubi_ready ? "true" : "false",
 				fw_ok ? "true" : "false",
+				oem_k1_is_valid() ? "true" : "false",
 				kbytes, bad, avg_ec);
 		if (pos < 0 || (size_t)pos >= sizeof(json_buf))
 			pos = (int)sizeof(json_buf) - 1;
@@ -1341,19 +1343,22 @@ static void dispatch_http_request(struct tcp_conn *c)
 		return;
 	}
 
+	if (bw_strcmp(method, "POST") == 0 && bw_strcmp(path, "/api/boot_oem") == 0) {
+		static char msg[256];
+		int rc = bootweb_boot_oem_once(msg, sizeof(msg));
+		if (rc == 0)
+			c->pending_reboot = 1;
+		bsnprintf(json_buf, sizeof(json_buf),
+			  "{\"ok\":%s,\"msg\":\"%s\"}",
+			  rc == 0 ? "true" : "false", msg);
+		start_http_resp(c, 200, "application/json", NULL,
+				(const uint8_t *)json_buf, (uint32_t)bw_strlen(json_buf), -1);
+		return;
+	}
+
 	if (bw_strcmp(method, "POST") == 0 && bw_strcmp(path, "/api/restore_oem_boot") == 0) {
 		static char msg[256];
-		int rc;
-		if (c->rx_content_len > MTD6_MW_NR_BLKS * NAND_BLOCK_SIZE) {
-			bsnprintf(json_buf, sizeof(json_buf),
-				  "{\"ok\":false,\"msg\":\"mtd6 备份文件不能超过 1 MiB\"}");
-			start_http_resp(c, 200, "application/json", NULL,
-					(const uint8_t *)json_buf, (uint32_t)bw_strlen(json_buf), -1);
-			return;
-		}
-		rc = bootweb_restore_oem_boot(
-			c->rx_content_len ? (const uint8_t *)UPLOAD_BUF_ADDR : NULL,
-			c->rx_content_len, msg, sizeof(msg));
+		int rc = bootweb_restore_oem_boot(msg, sizeof(msg));
 		g_bkp_cached_mtd = -1;
 		g_bkp_cached_lidx = 0xffffffffU;
 		if (rc == 0)
@@ -1410,8 +1415,6 @@ static void parse_http_headers(struct tcp_conn *c)
 					max_upload = BOOTWEB_MAX_UIMAGE_SIZE;
 				else if (bw_strncmp((const char *)c->rx_hdr, "POST /api/restore_mtd?mtd=", 26) == 0)
 					max_upload = RESTORE_MAX_SIZE;
-				else if (bw_strncmp((const char *)c->rx_hdr, "POST /api/restore_oem_boot ", 27) == 0)
-					max_upload = MTD6_MW_NR_BLKS * NAND_BLOCK_SIZE;
 
 				if (max_upload != 0 && c->rx_content_len > 0 &&
 				    c->rx_content_len <= max_upload) {

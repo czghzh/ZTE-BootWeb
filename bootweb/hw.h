@@ -73,6 +73,7 @@
 #define ZXBW_STATE_MAGIC	0x5742585aU /* "ZXBW" LE */
 #define ZXBW_STATE_VERSION	1U
 #define ZXBW_MODE_OWRT		0U
+#define ZXBW_MODE_OEM_ONCE	1U
 #define ZXBW_MODE_BOOTWEB	2U
 #define ZXBW_FLAG_UBI_REBUILT	0x01U
 #define ZXBW_BOARD_MASK		0x30U
@@ -219,8 +220,9 @@ int mtd8_flash_image(const uint8_t *img, size_t img_len, char *msg_buf, size_t m
 int bootweb_self_update(const uint8_t *img, size_t img_len, char *msg_buf, size_t msg_sz);
 int mtd_restore_partition(uint32_t mtd_idx, const uint8_t *img, size_t img_len,
 			  char *msg_buf, size_t msg_sz);
-int bootweb_restore_oem_boot(const uint8_t *mtd6_img, size_t mtd6_len,
-			     char *msg_buf, size_t msg_sz);
+int oem_k1_is_valid(void);
+int bootweb_boot_oem_once(char *msg_buf, size_t msg_sz);
+int bootweb_restore_oem_boot(char *msg_buf, size_t msg_sz);
 
 /* Ethernet & HTTP recovery server (eth_httpd.c) */
 void bootweb_server_run(const uint8_t mac[6], const char *sn);

@@ -612,7 +612,8 @@ static int is_writable_block(uint32_t block)
 		return 1;
 	if (block >= UBI_PART_START_BLK && block < UBI_PART_START_BLK + UBI_PART_NR_BLKS)
 		return 1;
-	if (g_allow_mtd_restore_write && block >= 8U)
+	if (g_allow_mtd_restore_write &&
+	    block >= (hw_is_f7610m0() ? 332U : UBI_PART_START_BLK))
 		return 1;
 	return 0;
 }

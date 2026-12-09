@@ -13,6 +13,7 @@
 
 #define UPLOAD_BUF_ADDR		0x90000000UL
 #define UPLOAD_MAX_SIZE		(96UL * 1024 * 1024)
+#define RESTORE_MAX_SIZE	(100UL * 1024 * 1024)
 #define SYNTH_UBI_ADDR		0x96000000UL
 #define SYNTH_UBI_MAX_SIZE	(108UL * 1024 * 1024)
 
@@ -192,6 +193,7 @@ uint32_t crc32_ubi_raw(uint32_t init, const void *data, size_t len);
 void sha1_sum(const void *data, size_t len, uint8_t out[20]);
 
 /* SPI-NAND (hw.c) */
+void nand_set_restore_unlock(int allow);
 int nand_init(uint8_t id_out[4]);
 int nand_block_is_bad(uint32_t block);
 int nand_read_page(uint32_t block, uint32_t page, uint8_t *buf);
@@ -215,6 +217,10 @@ int mtd8_check_ubi(uint32_t *bad_cnt, uint32_t *kernel_bytes, uint32_t *avg_ec);
 int mtd8_load_fit_to_ram(uintptr_t dst_addr, uint32_t *out_size);
 int mtd8_flash_image(const uint8_t *img, size_t img_len, char *msg_buf, size_t msg_sz);
 int bootweb_self_update(const uint8_t *img, size_t img_len, char *msg_buf, size_t msg_sz);
+int mtd_restore_partition(uint32_t mtd_idx, const uint8_t *img, size_t img_len,
+			  char *msg_buf, size_t msg_sz);
+int bootweb_restore_oem_boot(const uint8_t *mtd6_img, size_t mtd6_len,
+			     char *msg_buf, size_t msg_sz);
 
 /* Ethernet & HTTP recovery server (eth_httpd.c) */
 void bootweb_server_run(const uint8_t mac[6], const char *sn);

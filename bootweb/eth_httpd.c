@@ -1304,6 +1304,68 @@ static void dispatch_http_request(struct tcp_conn *c)
 		return;
 	}
 
+	if (bw_strcmp(method, "POST") == 0 && bw_strncmp(path, "/api/restore_mtd?mtd=", 21) == 0) {
+		static char msg[256];
+		const char *p = path + 21;
+		int mtd_idx = 0, has_digit = 0, rc;
+		while (*p >= '0' && *p <= '9') {
+			mtd_idx = mtd_idx * 10 + (*p - '0');
+			has_digit = 1;
+			p++;
+			if (mtd_idx > 99)
+				break;
+		}
+		if (!has_digit || (*p != '\0' && *p != '&')) {
+			bsnprintf(json_buf, sizeof(json_buf),
+				  "{\"ok\":false,\"msg\":\"无效的分区编号参数\"}");
+			start_http_resp(c, 200, "application/json", NULL,
+					(const uint8_t *)json_buf, (uint32_t)bw_strlen(json_buf), -1);
+			return;
+		}
+		if (c->rx_content_len == 0 || c->rx_content_len > RESTORE_MAX_SIZE) {
+			bsnprintf(json_buf, sizeof(json_buf),
+				  "{\"ok\":false,\"msg\":\"上传备份文件大小无效或超出 100 MiB 上限\"}");
+			start_http_resp(c, 200, "application/json", NULL,
+					(const uint8_t *)json_buf, (uint32_t)bw_strlen(json_buf), -1);
+			return;
+		}
+		rc = mtd_restore_partition((uint32_t)mtd_idx, (const uint8_t *)UPLOAD_BUF_ADDR,
+					   c->rx_content_len, msg, sizeof(msg));
+		g_bkp_cached_mtd = -1;
+		g_bkp_cached_lidx = 0xffffffffU;
+		bsnprintf(json_buf, sizeof(json_buf),
+			  "{\"ok\":%s,\"msg\":\"%s\"}",
+			  rc == 0 ? "true" : "false", msg);
+		start_http_resp(c, 200, "application/json", NULL,
+				(const uint8_t *)json_buf, (uint32_t)bw_strlen(json_buf), -1);
+		return;
+	}
+
+	if (bw_strcmp(method, "POST") == 0 && bw_strcmp(path, "/api/restore_oem_boot") == 0) {
+		static char msg[256];
+		int rc;
+		if (c->rx_content_len > MTD6_MW_NR_BLKS * NAND_BLOCK_SIZE) {
+			bsnprintf(json_buf, sizeof(json_buf),
+				  "{\"ok\":false,\"msg\":\"mtd6 备份文件不能超过 1 MiB\"}");
+			start_http_resp(c, 200, "application/json", NULL,
+					(const uint8_t *)json_buf, (uint32_t)bw_strlen(json_buf), -1);
+			return;
+		}
+		rc = bootweb_restore_oem_boot(
+			c->rx_content_len ? (const uint8_t *)UPLOAD_BUF_ADDR : NULL,
+			c->rx_content_len, msg, sizeof(msg));
+		g_bkp_cached_mtd = -1;
+		g_bkp_cached_lidx = 0xffffffffU;
+		if (rc == 0)
+			c->pending_reboot = 1;
+		bsnprintf(json_buf, sizeof(json_buf),
+			  "{\"ok\":%s,\"msg\":\"%s\"}",
+			  rc == 0 ? "true" : "false", msg);
+		start_http_resp(c, 200, "application/json", NULL,
+				(const uint8_t *)json_buf, (uint32_t)bw_strlen(json_buf), -1);
+		return;
+	}
+
 	bsnprintf(json_buf, sizeof(json_buf), "{\"ok\":false,\"msg\":\"404 Not Found\"}");
 	start_http_resp(c, 404, "application/json", NULL,
 			(const uint8_t *)json_buf, (uint32_t)bw_strlen(json_buf), -1);
@@ -1346,6 +1408,10 @@ static void parse_http_headers(struct tcp_conn *c)
 					max_upload = UPLOAD_MAX_SIZE;
 				else if (bw_strncmp((const char *)c->rx_hdr, "POST /api/update_bootweb ", 25) == 0)
 					max_upload = BOOTWEB_MAX_UIMAGE_SIZE;
+				else if (bw_strncmp((const char *)c->rx_hdr, "POST /api/restore_mtd?mtd=", 26) == 0)
+					max_upload = RESTORE_MAX_SIZE;
+				else if (bw_strncmp((const char *)c->rx_hdr, "POST /api/restore_oem_boot ", 27) == 0)
+					max_upload = MTD6_MW_NR_BLKS * NAND_BLOCK_SIZE;
 
 				if (max_upload != 0 && c->rx_content_len > 0 &&
 				    c->rx_content_len <= max_upload) {

@@ -594,13 +594,25 @@ static int spinand_load_page_to_cache(uint32_t page_idx, uint8_t *status_out)
 	return spinand_wait_ready(status_out);
 }
 
+static int g_allow_mtd_restore_write;
+
+void nand_set_restore_unlock(int allow)
+{
+	g_allow_mtd_restore_write = allow ? 1 : 0;
+}
+
 static int is_writable_block(uint32_t block)
 {
+	/* Blocks 0..5 (bootrom + RSA-signed U-Boot code 0x000000..0x0c0000) are NEVER writable */
+	if (block < MTD1_ENV_START_BLK || block >= NAND_TOTAL_BLOCKS)
+		return 0;
 	if (block >= MTD1_ENV_START_BLK && block < MTD1_ENV_START_BLK + MTD1_ENV_NR_BLKS)
 		return 1;
 	if (block >= MTD6_MW_START_BLK && block < MTD6_MW_START_BLK + MTD6_MW_NR_BLKS)
 		return 1;
 	if (block >= UBI_PART_START_BLK && block < UBI_PART_START_BLK + UBI_PART_NR_BLKS)
+		return 1;
+	if (g_allow_mtd_restore_write && block >= 8U)
 		return 1;
 	return 0;
 }

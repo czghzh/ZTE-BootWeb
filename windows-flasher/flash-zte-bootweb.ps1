@@ -1,4 +1,4 @@
-﻿# ZTE F7610U / F4610U 网页版 U-Boot (BootWeb) 一键刷机脚本（Windows PowerShell 版，免串口/免防火墙入站拦截）
+﻿# ZTE-BootWeb 网页版 U-Boot 一键刷机脚本（Windows PowerShell 版，免串口/免防火墙入站拦截）
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
@@ -243,7 +243,7 @@ function Wait-BootWebReady([string]$HostIp) {
     while ([DateTime]::UtcNow -lt $deadline) {
         if (Test-BootWebUp $HostIp) {
             Write-Host "`n[成功] BootWeb 网页恢复控制台已就绪: http://$HostIp/" -ForegroundColor Green
-            Write-Host "请在打开的网页中选择 PonWrt 固件（*factory-ubi.bin 或 *sysupgrade.bin）上传刷入。" -ForegroundColor Cyan
+            Write-Host "请在打开的网页中选择 OpenWrt 固件（*factory-ubi.bin 或 *sysupgrade.bin）上传刷入。" -ForegroundColor Cyan
             try { Start-Process "http://$HostIp/" } catch {}
             return
         }
@@ -253,7 +253,7 @@ function Wait-BootWebReady([string]$HostIp) {
 }
 
 Write-Host "==============================================================" -ForegroundColor Cyan
-Write-Host "  ZTE F7610U / F4610U / F7610M0 网页版 U-Boot (BootWeb) 一键刷机脚本" -ForegroundColor Cyan
+Write-Host "  ZTE-BootWeb 网页版 U-Boot 一键刷机脚本" -ForegroundColor Cyan
 Write-Host "==============================================================" -ForegroundColor Cyan
 
 $HostIp = Read-Host "光猫 IP (直接回车默认 192.168.1.1)"
@@ -276,7 +276,7 @@ if ($Choice -eq "2") {
         exit 0
     }
     if (Test-PonWrtUp $HostIp) {
-        Write-Host "`n[状态] 设备当前已运行在 PonWrt 系统 (http://$HostIp/)" -ForegroundColor Green
+        Write-Host "`n[状态] 设备当前已运行在 OpenWrt 系统 (http://$HostIp/)" -ForegroundColor Green
         Write-Host "提示：如需进入 BootWeb，可在 SSH 中执行 zte-boot bootweb && reboot，或按住 WiFi/LED 键插电。"
         exit 0
     }

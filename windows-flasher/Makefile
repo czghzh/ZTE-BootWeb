@@ -7,9 +7,9 @@ HOST_CC ?= gcc
 BOOTWEB_DIR := $(abspath ../bootweb)
 OUT_DIR ?= $(abspath ../dist)
 
-GUI_EXE := F7610U-BootWeb刷机工具.exe
+GUI_EXE := ZTE-BootWeb刷机工具.exe
 CLI_BIN := flasher-linux-cli
-ZIP_OUT := $(OUT_DIR)/F7610U-BootWeb-Windows刷机工具.zip
+ZIP_OUT := $(OUT_DIR)/ZTE-BootWeb-Windows刷机工具.zip
 
 EMBED_DEPS := zx_recv \
 	$(BOOTWEB_DIR)/bootweb.uImage \
@@ -49,7 +49,7 @@ dist: all
 	python3 -c 'import pathlib, zipfile; \
 	  stage = pathlib.Path(".dist_stage"); \
 	  strip_bom = lambda b: (b[3:] if b.startswith(b"\xef\xbb\xbf") else b); \
-	  [(lambda src, dst, bom: (lambda d: dst.write_bytes((b"\xef\xbb\xbf" if bom else b"") + d.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")))(strip_bom(strip_bom(src.read_bytes()))))(pathlib.Path(n), stage / n, bom) for n, bom in [("flash-f7610u.ps1", True), ("使用说明.txt", True), ("一键刷机.bat", False)]]; \
+	  [(lambda src, dst, bom: (lambda d: dst.write_bytes((b"\xef\xbb\xbf" if bom else b"") + d.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")))(strip_bom(strip_bom(src.read_bytes()))))(pathlib.Path(n), stage / n, bom) for n, bom in [("flash-zte-bootweb.ps1", True), ("使用说明.txt", True), ("一键刷机.bat", False)]]; \
 	  zf = zipfile.ZipFile("$(ZIP_OUT)", "w", compression=zipfile.ZIP_DEFLATED); \
 	  [zf.write(p, p.relative_to(stage).as_posix()) for p in sorted(stage.rglob("*")) if p.is_file()]; \
 	  zf.close()'

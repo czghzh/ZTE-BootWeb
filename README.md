@@ -10,7 +10,7 @@
 
 ### 1. Windows 一键刷机工具
 
-![ZTE F7610U / F4610U / F7610M0 Windows 一键刷机工具](docs/windows-flasher-ui.png)
+![ZTE-BootWeb Windows 一键刷机工具](docs/windows-flasher-ui.png)
 
 ### 2. ZTE BootWeb 网页恢复台
 
@@ -62,7 +62,7 @@ ZTE-BootWeb/
     ├── win_main.c              # Windows 原生 Win32 GUI 客户端源码
     ├── linux_cli.c             # Linux 命令行安装客户端源码
     ├── gen_embed.py            # 将 bootweb.uImage / zx_bootweb_ctl / zx_recv 打包内嵌为 C 头文件
-    ├── flash-f7610u.ps1        # Windows 纯 PowerShell 备选安装脚本
+    ├── flash-zte-bootweb.ps1   # Windows 纯 PowerShell 备选安装脚本
     ├── 一键刷机.bat            # Windows 一键启动脚本批处理
     └── 使用说明.txt            # 打包随附的用户中文说明
 ```
@@ -81,8 +81,8 @@ ZTE-BootWeb/
 
 #### 方式 A：Windows 一键刷机工具（推荐）
 
-从源码编出的发布压缩包 `dist/F7610U-BootWeb-Windows刷机工具.zip` 解压后：
-- **图形界面**：双击 `F7610U-BootWeb刷机工具.exe`，确认 IP/账号后点击 **「一键刷入 BootWeb 引导」**。
+从源码编出的发布压缩包 `dist/ZTE-BootWeb-Windows刷机工具.zip` 解压后：
+- **图形界面**：双击 `ZTE-BootWeb刷机工具.exe`，确认 IP/账号后点击 **「一键刷入 BootWeb 引导」**。
 - **脚本备选**（若安全软件拦截未签名 `.exe`）：双击 **`一键刷机.bat`** 按提示回车执行。
 
 安装完成后光猫会自动重启，约 **20~25 秒**后进入 BootWeb 恢复台（`http://192.168.1.1/`）。
@@ -168,7 +168,7 @@ make dist
 
 构建完成后将在 `dist/` 目录下生成以下文件：
 - `dist/bootweb.uImage` —— BootWeb 裸机镜像（可用于网页自升级或命令行更新）
-- `dist/F7610U-BootWeb-Windows刷机工具.zip` —— Windows 一键刷机工具完整发布包
+- `dist/ZTE-BootWeb-Windows刷机工具.zip` —— Windows 一键刷机工具完整发布包
 - `dist/zx_bootweb_ctl` —— 设备端管理工具（静态链接，同时兼容原厂内核与 PonWrt）
 - `dist/zx_bootweb_ctl_ponwrt` —— PonWrt 系统精简版管理工具
 

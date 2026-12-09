@@ -651,7 +651,8 @@ static int probe_http_ponwrt(const char *host)
 	if (http_get_root(host, resp, sizeof(resp)) != 0)
 		return 0;
 	return (strstr(resp, "BootWeb") == NULL &&
-		(strstr(resp, "luci") != NULL || strstr(resp, "PonWrt") != NULL)) ? 1 : 0;
+		(strstr(resp, "luci") != NULL || strstr(resp, "OpenWrt") != NULL ||
+		 strstr(resp, "PonWrt") != NULL)) ? 1 : 0;
 }
 
 int flasher_check_status(const struct flasher_config *cfg,
@@ -678,11 +679,11 @@ int flasher_check_status(const struct flasher_config *cfg,
 	if (s22 != INVALID_SOCK) {
 		sock_close(s22);
 		if (probe_http_ponwrt(cfg->host)) {
-			emit_log(cb, "检测结果：设备当前已运行在 PonWrt 系统（SSH 22 与 LuCI 80 在线）");
+			emit_log(cb, "检测结果：设备当前已运行在 OpenWrt 系统（SSH 22 与 LuCI 80 在线）");
 		} else {
-			emit_log(cb, "检测到 %s:22 开放（当前可能运行在 PonWrt 系统）", cfg->host);
+			emit_log(cb, "检测到 %s:22 开放（当前可能运行在 OpenWrt 系统）", cfg->host);
 		}
-		emit_log(cb, "提示：如需进入 BootWeb，可在 PonWrt SSH 中执行 zte-boot bootweb && reboot，或按住 WiFi/LED 键插电。");
+		emit_log(cb, "提示：如需进入 BootWeb，可在 OpenWrt SSH 中执行 zte-boot bootweb && reboot，或按住 WiFi/LED 键插电。");
 		if (out_state)
 			*out_state = FLASHER_STATE_PONWRT;
 		return 0;
@@ -705,7 +706,7 @@ int flasher_check_status(const struct flasher_config *cfg,
 		if (check_oem_mtd_table(out, &model) == 0) {
 			emit_log(cb, "原厂分区校验: 识别为 ZTE %s（u-boot / mtd6 / kernel1 / kernel2 正常）", model);
 		} else {
-			emit_log(cb, "原厂分区校验: 与已知 F7610U / F4610U / F7610M0 分区布局不符!\n%s", out);
+			emit_log(cb, "原厂分区校验: 与已知适配机型分区布局不符!\n%s", out);
 		}
 	}
 	tn_close(&tn);
@@ -760,7 +761,7 @@ int flasher_install_bootweb(const struct flasher_config *cfg,
 		const char *model = NULL;
 		if (tn_exec(&tn, "cat /proc/mtd", 8000, out, sizeof(out), &rc, NULL, NULL) != 0 ||
 		    check_oem_mtd_table(out, &model) != 0) {
-			emit_log(cb, "安全校验拦截：设备 MTD 分区表与 F7610U / F4610U / F7610M0 预期不符，已中止操作！\n%s", out);
+			emit_log(cb, "安全校验拦截：设备 MTD 分区表与已适配中兴机型预期不符，已中止操作！\n%s", out);
 			tn_close(&tn);
 			return -1;
 		}

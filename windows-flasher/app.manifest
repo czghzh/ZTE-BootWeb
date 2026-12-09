@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity version="1.0.0.0" processorArchitecture="amd64"
-    name="F7610U.PonWrt.Flasher" type="win32"/>
-  <description>ZTE F7610U BootWeb Installer</description>
+    name="ZTE.BootWeb.Flasher" type="win32"/>
+  <description>ZTE-BootWeb Installer</description>
   <dependency>
     <dependentAssembly>
       <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls"

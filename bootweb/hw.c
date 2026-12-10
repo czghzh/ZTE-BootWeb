@@ -800,7 +800,7 @@ int hw_is_f7610m0(void)
 
 const char *hw_get_model_name(void)
 {
-	return hw_is_f7610m0() ? "F7610M0 (256MB)" : "F7610U / F4610U (256MB)";
+	return hw_is_f7610m0() ? "F7610 / F7610M0 (256MB)" : "F7610U / F4610U (256MB)";
 }
 
 const struct mtd_info_entry *get_mtd_table(uint32_t *count)

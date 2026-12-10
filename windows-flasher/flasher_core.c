@@ -632,7 +632,7 @@ static int check_oem_mtd_table(const char *out, const char **detected_model)
 
 	if (is_m0) {
 		if (detected_model)
-			*detected_model = "F7610M0";
+			*detected_model = "F7610 / F7610M0";
 		return 0;
 	}
 	if (is_u) {

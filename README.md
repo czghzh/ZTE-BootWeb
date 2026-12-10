@@ -1,6 +1,6 @@
-# ZTE-BootWeb —  U-Boot 恢复台
+# ZTE-BootWeb — 中兴光猫网页版 U-Boot 恢复台
 
-**ZTE-BootWeb** 是专为光猫 **ZTE **（主控 `ZX279131` 双核 Cortex-A53 @ 900 MHz，512 MiB DDR，256 MiB SPI-NAND）编写的**免拆机、裸机运行**极简引导器与 Web 恢复控制台（类 Breed / 网页不死 U-Boot 体验），以及配套的 Windows / Linux 免拆安装工具。
+**ZTE-BootWeb** 是专为光猫 **ZTE F7610 / F7610U / F4610U / F7610M0**（主控 `ZX279131` 双核 Cortex-A53 @ 900 MHz，512 MiB DDR，256 MiB SPI-NAND）编写的**免拆机、裸机运行**极简引导器与 Web 恢复控制台（类 Breed / 网页不死 U-Boot 体验），以及配套的 Windows / Linux 免拆安装工具。
 
 > 相关固件源码仓库：https://github.com/czghzh/openwrt
 
@@ -170,13 +170,13 @@ make dist
 
 | 区域 / 分区 | 偏移范围 | 大小 | BootWeb 权限与用途 |
 | --- | --- | --- | --- |
-| `bootrom` | `0x00000000 .. 0x00020000` | 128 KiB | **严格只读**，硬件擦写函数拒绝访问（F7610U 为 `mtd0`，F7610M0 原厂为 `mtd13`） |
+| `bootrom` | `0x00000000 .. 0x00020000` | 128 KiB | **严格只读**，硬件擦写函数拒绝访问（F7610U / F4610U 为 `mtd0`，F7610 / F7610M0 原厂为 `mtd13`） |
 | `u-boot` 代码段 (`mtd1`) | `0x00020000 .. 0x000C0000` | 640 KiB | **严格只读**，保留原厂安全引导主体 |
 | `u-boot` 环境变量 (`mtd1+0xA0000`) | `0x000C0000 .. 0x00100000` | 256 KiB | 仅配置 `bootcmd` 与 `.flags=bootcmd:sr` 护栏 |
 | `others` / `parameter-tags`(`parameter_tags`) / `wlan` / `usercfg` | `0x00100000 .. 0x00580000` | 4.5 MiB | **严格只读**，仅支持网页备份下载（含 Wi-Fi 校准与 MAC/SN） |
 | `middleware` / `middle` (`mtd6`) | `0x00580000 .. 0x00680000` | 1 MiB | 前 512 KiB 存 `bootweb.uImage`，后 512 KiB 存 `zxbw_state` 启动状态 |
-| `kernel1` (`mtd7`) | F7610U: `0x00680000 .. 0x03680000`<br>F7610M0: `0x00680000 .. 0x02980000` | 48 MiB / 35 MiB | **严格只读**，支持网页备份下载，保留不触碰 |
-| 统一 PonWrt UBI 区 | `0x03680000 .. 0x10000000` | 201.5 MiB | F7610U（13 分区 `mtd0~mtd12`）与 F7610M0（12 分区 `mtd0~mtd11`：`kernel2`/`osgi1`/`osgi2`/`plugin_data`）均支持重建 UBI 前逐个下载备份；点击「重建 UBI」后整段管理为单一连续 UBI（自动跳过硬件坏块） |
+| `kernel1` (`mtd7`) | F7610U / F4610U: `0x00680000 .. 0x03680000`<br>F7610 / F7610M0: `0x00680000 .. 0x02980000` | 48 MiB / 35 MiB | **严格只读**，支持网页备份下载，保留不触碰 |
+| 统一 PonWrt UBI 区 | `0x03680000 .. 0x10000000` | 201.5 MiB | F7610U / F4610U（13 分区 `mtd0~mtd12`）与 F7610 / F7610M0（12 分区 `mtd0~mtd11`：`kernel2`/`osgi1`/`osgi2`/`plugin_data`）均支持重建 UBI 前逐个下载备份；点击「重建 UBI」后整段管理为单一连续 UBI（自动跳过硬件坏块） |
 
 ---
 

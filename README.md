@@ -27,7 +27,7 @@
    - 裸机直接驱动 `ZX279131` 交换机 / PP DMA / MDIO（自动清除原厂 U-Boot 进入 `bootcmd` 前对 4 颗 PHY 设置的 `BMCR_PDOWN` 掉电标志），网线插入任意 LAN 口即可连接。
    - 内置轻量 DHCP 服务（自动为电脑下发 `192.168.1.100/24`）及流式 HTTP / TCP 栈，支持浏览器直接上传大容量固件。
 3. **一键「重建 UBI」释放大空间 + 运行时设备树兼容**：
-   - 首次刷机前可在恢复台一键点击 **「重建 UBI」**，将原厂拆分的多段后端应用/数据分区整理为完整连续的 **201.5 MiB 大 UBI 分区**（可供 OpenWrt / PonWrt 获得 `175+ MiB` 可用用户空间）。
+   - 首次刷机前可在恢复台一键点击 **「重建 UBI」**，将原厂拆分的多段后端应用/数据分区整理为完整连续的 **201.5 MiB 大 UBI 分区**（可供 OpenWrt 获得 `175+ MiB` 可用用户空间）。
    - 同时内置 **运行时 FIT-FDT 动态修补**：即使刷入按旧版 48 MiB 分区表打包的固件，BootWeb 也会在加载进内存引导时自动修补设备树分区的长度与节点，并重算外层 FIT 哈希（CRC32 + SHA-1）。
 4. **网页自升级与全部分区单独备份**：
    - 内置 **「更新 BootWeb」** 卡片：上传新版 `bootweb.uImage` 时自动执行 8 项安全校验（体积范围、Legacy `uImage` 魔数、头/数据 CRC32、加载/入口地址 `0x8f000000`、ARM64 Standalone 类型与镜像标识），仅刷写恢复引导块并保留状态分区，支持一键重启直接体验新版。
@@ -54,8 +54,8 @@ ZTE-BootWeb/
 │   ├── mkimage_standalone.py   # 生成带 64 字节 Legacy uImage 头的 bootweb.uImage
 │   ├── install_from_telnet.py  # Linux 下通过原厂 Telnet 免拆安装与分区备份脚本
 │   └── ctl/
-│       ├── zx_bootweb_ctl.c    # 设备端管理与安装工具（支持 OEM 与 PonWrt）
-│       └── zte-boot            # PonWrt 系统内快捷命令封装脚本
+│       ├── zx_bootweb_ctl.c    # 设备端管理与安装工具（支持 OEM 与 OpenWrt）
+│       └── zte-boot            # OpenWrt 系统内快捷命令封装脚本
 └── windows-flasher/            # Windows / Linux 免拆高速推送安装器源码
     ├── zx_recv.c               # 注入至光猫内存的零依赖 AArch64 TCP 文件接收器
     ├── flasher_core.c / .h     # 核心安装流程（出站 TCP 推包，规避 Windows 防火墙入站拦截）
@@ -106,7 +106,7 @@ python3 bootweb/install_from_telnet.py --host 192.168.1.1
 3. 点击文件选择框选取 OpenWrt 固件（支持 `*-squashfs-sysupgrade.bin` 或 `*-squashfs-factory-ubi.bin`），再点击 **「上传并刷入固件」**。
 4. 等待进度条走完并提示写入校验完成后，点击 **「立即重启设备」**，等待约 **55~65 秒**即可进入新系统。
 
-> **注意**：点击「重建 UBI」合并释放大空间后，原厂后端应用分区数据将被清空，设备变为纯粹的 **PonWrt 大空间单系统**（不再支持切回原厂系统）；但底层引导与 BootWeb 仍独立保护，如后续想彻底恢复原厂系统，可通过第一步备份好的 `mtd0`~`mtd6` 及原厂分区备份写回恢复。
+> **注意**：点击「重建 UBI」合并释放大空间后，原厂后端应用分区数据将被清空，设备变为纯粹的 **OpenWrt 大空间单系统**（不再支持切回原厂系统）；但底层引导与 BootWeb 仍独立保护，如后续想彻底恢复原厂系统，可通过第一步备份好的 `mtd0`~`mtd6` 及原厂分区备份写回恢复。
 
 ---
 
@@ -119,7 +119,7 @@ python3 bootweb/install_from_telnet.py --host 192.168.1.1
 - **物理按键方式 2（Reset 复位键）**：
   原厂 U-Boot 在通电前几秒检测到 `Reset` 键会尝试 TFTP 拉取 `upgrade.bin` 而阻塞启动，因此使用 `Reset` 键时请**先通电等待 4~5 秒**（待电源绿灯亮起），再按住 `Reset` 键直至红灯快闪时松开。
 - **命令行方式**：
-  在 PonWrt SSH / 串口中执行：
+  在 OpenWrt SSH / 串口中执行：
   ```sh
   zte-boot bootweb && reboot
   ```
@@ -129,7 +129,7 @@ python3 bootweb/install_from_telnet.py --host 192.168.1.1
 ### 第四步：升级 BootWeb 自身
 
 - **网页端升级（推荐）**：进入 `http://192.168.1.1/`，在 **「更新 BootWeb」** 区域选择新版 `bootweb.uImage`（体积在 `4 KiB ~ 256 KiB` 之间），点击 **「上传并更新 BootWeb」**，提示校验写入成功后点击「立即重启设备」即可进入新版恢复台。
-- **PonWrt 命令行升级**：
+- **OpenWrt 命令行升级**：
   ```sh
   zx_bootweb_ctl update-bootweb /tmp/bootweb.uImage
   ```
@@ -156,8 +156,8 @@ make dist
 构建完成后将在 `dist/` 目录下生成以下文件：
 - `dist/bootweb.uImage` —— BootWeb 裸机镜像（可用于网页自升级或命令行更新）
 - `dist/ZTE-BootWeb-Windows刷机工具.zip` —— Windows 一键刷机工具完整发布包
-- `dist/zx_bootweb_ctl` —— 设备端管理工具（静态链接，同时兼容原厂内核与 PonWrt）
-- `dist/zx_bootweb_ctl_ponwrt` —— PonWrt 系统精简版管理工具
+- `dist/zx_bootweb_ctl` —— 设备端管理工具（静态链接，同时兼容原厂内核与 OpenWrt）
+- `dist/zx_bootweb_ctl_ponwrt` —— OpenWrt 系统精简版管理工具
 
 > 如需与 OpenWrt 工具链动态链接以进一步减小 `zx_bootweb_ctl_ponwrt` 体积，可在编译时指定 `LINUX_CC`：
 > ```bash
@@ -176,7 +176,7 @@ make dist
 | `others` / `parameter-tags`(`parameter_tags`) / `wlan` / `usercfg` | `0x00100000 .. 0x00580000` | 4.5 MiB | **严格只读**，仅支持网页备份下载（含 Wi-Fi 校准与 MAC/SN） |
 | `middleware` / `middle` (`mtd6`) | `0x00580000 .. 0x00680000` | 1 MiB | 前 512 KiB 存 `bootweb.uImage`，后 512 KiB 存 `zxbw_state` 启动状态 |
 | `kernel1` (`mtd7`) | F7610U / F4610U: `0x00680000 .. 0x03680000`<br>F7610 / F7610M0: `0x00680000 .. 0x02980000` | 48 MiB / 35 MiB | **严格只读**，支持网页备份下载，保留不触碰 |
-| 统一 PonWrt UBI 区 | `0x03680000 .. 0x10000000` | 201.5 MiB | F7610U / F4610U（13 分区 `mtd0~mtd12`）与 F7610 / F7610M0（12 分区 `mtd0~mtd11`：`kernel2`/`osgi1`/`osgi2`/`plugin_data`）均支持重建 UBI 前逐个下载备份；点击「重建 UBI」后整段管理为单一连续 UBI（自动跳过硬件坏块） |
+| 统一 OpenWrt UBI 区 | `0x03680000 .. 0x10000000` | 201.5 MiB | F7610U / F4610U（13 分区 `mtd0~mtd12`）与 F7610 / F7610M0（12 分区 `mtd0~mtd11`：`kernel2`/`osgi1`/`osgi2`/`plugin_data`）均支持重建 UBI 前逐个下载备份；点击「重建 UBI」后整段管理为单一连续 UBI（自动跳过硬件坏块） |
 
 ---
 

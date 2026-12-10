@@ -32,7 +32,6 @@
 #define ZXBW_STATE_MAGIC	0x5742585aU
 #define ZXBW_STATE_VERSION	1U
 #define ZXBW_MODE_OWRT		0U
-#define ZXBW_MODE_OEM_ONCE	1U
 #define ZXBW_MODE_BOOTWEB	2U
 #define ZXBW_BOARD_MASK		0x30U
 #define ZXBW_BOARD_F7610U	0x10U
@@ -394,8 +393,6 @@ static const char *mode_str(uint32_t m)
 {
 	if (m == ZXBW_MODE_BOOTWEB)
 		return "bootweb";
-	if (m == ZXBW_MODE_OEM_ONCE)
-		return "oem";
 	return "owrt";
 }
 
@@ -417,12 +414,10 @@ static int cmd_mode(int mtd6_idx, const char *target, uint8_t board_flag)
 
 	if (strcmp(target, "owrt") == 0)
 		new_mode = ZXBW_MODE_OWRT;
-	else if (strcmp(target, "oem") == 0)
-		new_mode = ZXBW_MODE_OEM_ONCE;
 	else if (strcmp(target, "bootweb") == 0)
 		new_mode = ZXBW_MODE_BOOTWEB;
 	else {
-		fprintf(stderr, "Invalid mode '%s' (expect owrt|bootweb|oem)\n", target);
+		fprintf(stderr, "Invalid mode '%s' (expect owrt|bootweb)\n", target);
 		return 1;
 	}
 
@@ -490,27 +485,7 @@ static int update_env_block(uint8_t *env_blk)
 
 	static const char *const bootcmd_val =
 		"mw.l 0x8c000000 0; nand read 0x8e000000 0x580000 0x40000; "
-		"bootm 0x8e000000; setenv bootargs; bootm 0x8c000000; run bootcmd_orig";
-	static const char *const oem_bootcmd_fallback =
-		"setenv bootargs console=$(console) swiotlb=128 root=/dev/mtdblock12 ro "
-		"rootfstype=jffs2 mem=$(memsize);bootm 0x88000000";
-
-	int has_orig = 0;
-	const char *cur_bootcmd = NULL;
-	for (int i = 0; i < nkv; i++) {
-		if (strcmp(kvs[i].key, "bootcmd_orig") == 0 && kvs[i].val[0] != '\0')
-			has_orig = 1;
-		else if (strcmp(kvs[i].key, "bootcmd") == 0)
-			cur_bootcmd = kvs[i].val;
-	}
-	if (!has_orig && nkv < 96) {
-		snprintf(kvs[nkv].key, sizeof(kvs[nkv].key), "bootcmd_orig");
-		if (cur_bootcmd && cur_bootcmd[0] && !strstr(cur_bootcmd, "0x8e000000"))
-			snprintf(kvs[nkv].val, sizeof(kvs[nkv].val), "%s", cur_bootcmd);
-		else
-			snprintf(kvs[nkv].val, sizeof(kvs[nkv].val), "%s", oem_bootcmd_fallback);
-		nkv++;
-	}
+		"bootm 0x8e000000; setenv bootargs; bootm 0x8c000000";
 
 	struct kv_pair updates[] = {
 		{ "bootdelay", "1" },
@@ -700,22 +675,90 @@ static int verify_oem_kernel1_intact(void)
 	char line[256];
 	unsigned int v1 = 0;
 	int found = 0;
+	int m7 = -1;
+	uint32_t s7 = 0;
+	int fd = -1;
+	int ok = 0;
+	uint8_t buf[4096];
 
-	if (!fp)
-		return 0;
-	while (fgets(line, sizeof(line), fp)) {
-		if (sscanf(line, "version1states : 0x%x", &v1) == 1) {
-			found = 1;
-			break;
+	if (fp) {
+		while (fgets(line, sizeof(line), fp)) {
+			if (sscanf(line, "version1states : 0x%x", &v1) == 1) {
+				found = 1;
+				break;
+			}
 		}
+		fclose(fp);
 	}
-	fclose(fp);
-	if (found && (v1 & 0x0cU) != 0x0cU) {
+
+	if (found && (v1 & 0x0cU) == 0x0cU)
+		return 0;
+
+	/*
+	 * When OEM boots from kernel2 (Index 1), ZTE U-Boot sets version2states=0x8f
+	 * and leaves version1states=0x83 (magic/header valid, active payload CRC bits
+	 * 0x0c only populated for the booted slot). Reject 0x83 without checking mtd7
+	 * only if header/CRC on flash actually fails.
+	 */
+	if (found && (v1 & 0x83U) != 0x83U) {
 		fprintf(stderr,
-			"Error: OEM kernel1 (Index 0) CRC/integrality invalid (version1states=0x%x); refusing install to protect U-Boot boot chain.\n",
+			"Error: OEM kernel1 (Index 0) missing/invalid (version1states=0x%x); refusing install to protect U-Boot boot chain.\n",
 			v1);
 		return -1;
 	}
+
+	if (find_mtd_info("kernel1", &m7, &s7) != 0 || s7 < MTD_BLOCK_SIZE) {
+		fprintf(stderr, "Error: valid 'kernel1' partition not found (sz=0x%x)\n", s7);
+		return -1;
+	}
+
+	{
+		char dev7[32];
+		snprintf(dev7, sizeof(dev7), "/dev/mtd%d", m7);
+		fd = open(dev7, O_RDONLY);
+		if (fd < 0) {
+			perror("open kernel1 ro");
+			return -1;
+		}
+	}
+
+	for (uint32_t blk = 0; blk < 8U && (blk * MTD_BLOCK_SIZE) < s7; blk++) {
+		uint32_t off = blk * MTD_BLOCK_SIZE;
+		if (is_bad_block(fd, off))
+			continue;
+		if (read_exact(fd, (off_t)off, buf, sizeof(buf)) == 0) {
+			uint32_t hdr_off = le32_r(buf + 16);
+			if (le32_r(buf + 0) == 0x99999999U &&
+			    le32_r(buf + 4) == 0x44444444U &&
+			    le32_r(buf + 8) == 0x55555555U &&
+			    le32_r(buf + 12) == 0xaaaaaaaaU &&
+			    hdr_off <= 0x400U) {
+				uint32_t base = hdr_off + 0x14U;
+				uint32_t calc = crc32_ieee(buf + base, 204U);
+				uint32_t stored = le32_r(buf + base + 204U);
+				if (calc == stored) {
+					for (size_t i = 0x200U; i < sizeof(buf); i++) {
+						if (buf[i] != 0xffU) {
+							ok = 1;
+							break;
+						}
+					}
+				}
+			}
+		}
+		break;
+	}
+	close(fd);
+
+	if (!ok) {
+		fprintf(stderr,
+			"Error: OEM kernel1 (/dev/mtd%d) header/CRC invalid (version1states=0x%x); refusing install to protect U-Boot boot chain.\n",
+			m7, v1);
+		return -1;
+	}
+
+	printf("[OK] Verified OEM kernel1 (/dev/mtd%d) ZTE header & CRC32 intact (version1states=0x%x).\n",
+	       m7, v1);
 	return 0;
 }
 
@@ -967,14 +1010,13 @@ int main(int argc, char **argv)
 
 	if (strcmp(argv[1], "mode") == 0) {
 		if (argc < 3) {
-			fprintf(stderr, "Usage: %s mode <owrt|bootweb|oem>\n", argv[0]);
+			fprintf(stderr, "Usage: %s mode <owrt|bootweb>\n", argv[0]);
 			return 1;
 		}
 		return cmd_mode(mtd6_idx, argv[2], board_flag);
 	}
 
-	if (strcmp(argv[1], "owrt") == 0 || strcmp(argv[1], "bootweb") == 0 ||
-	    strcmp(argv[1], "oem") == 0)
+	if (strcmp(argv[1], "owrt") == 0 || strcmp(argv[1], "bootweb") == 0)
 		return cmd_mode(mtd6_idx, argv[1], board_flag);
 
 #ifndef PONWRT_FIRMWARE
@@ -997,11 +1039,11 @@ int main(int argc, char **argv)
 
 #ifdef PONWRT_FIRMWARE
 	fprintf(stderr,
-		"Usage: %s {status|mode <owrt|bootweb|oem>|owrt|bootweb|oem|update-bootweb <bootweb.uImage>}\n",
+		"Usage: %s {status|mode <owrt|bootweb>|owrt|bootweb|update-bootweb <bootweb.uImage>}\n",
 		argv[0]);
 #else
 	fprintf(stderr,
-		"Usage: %s {status|mode <owrt|bootweb|oem>|install <bootweb.uImage>|update-bootweb <bootweb.uImage>}\n",
+		"Usage: %s {status|mode <owrt|bootweb>|install <bootweb.uImage>|update-bootweb <bootweb.uImage>}\n",
 		argv[0]);
 #endif
 	return 1;

@@ -30,7 +30,9 @@ int bootweb_main(int argc, char *const argv[])
 	bprintf("\n[BootWeb] ZTE %s BootWeb %s (NAND ID=%02x %02x %02x)\n",
 		hw_get_model_name(), BOOTWEB_VERSION, nand_id[0], nand_id[1], nand_id[2]);
 
+
 	uboot_env_ensure_order();
+	uboot_env_fix_bootargs();
 
 	zxbw_load_state(&st);
 	zxbw_get_identity(mac, sn);
@@ -85,7 +87,15 @@ int bootweb_main(int argc, char *const argv[])
 	{
 		uint32_t fit_sz = 0;
 		uint64_t t_start = get_time_ms();
-		if (mtd8_load_fit_to_ram(FIT_LOAD_ADDR, &fit_sz) == 0) {
+		int attempt, loaded = 0;
+
+		for (attempt = 0; attempt < 3 && !loaded; attempt++) {
+			if (mtd8_load_fit_to_ram(FIT_LOAD_ADDR, &fit_sz) == 0)
+				loaded = 1;
+			else
+				mdelay(30);
+		}
+		if (loaded) {
 			bprintf("[BootWeb] Loaded PonWrt FIT (%u bytes) to 0x%08x in %u ms\n",
 				fit_sz, (unsigned)FIT_LOAD_ADDR,
 				(unsigned)(get_time_ms() - t_start));

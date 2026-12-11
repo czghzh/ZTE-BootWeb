@@ -45,6 +45,11 @@
 #define NAND_PAGES_PER_BLK	64U
 #define NAND_BLOCK_SIZE		(NAND_PAGE_SIZE * NAND_PAGES_PER_BLK)
 #define NAND_TOTAL_BLOCKS	2048U
+/* 2-plane device: the second plane lives in the upper half of the 4352-byte
+ * on-chip cache, selected by column bit 12 (0x1000).  Row RA6 (block bit 0)
+ * selects the plane for the array operation, but every cache load / read /
+ * program-load must be offset by this 0x1000 to reach plane 1's buffer. */
+#define NAND_PLANE_COL(block)	(((block) & 1U) ? 0x1000U : 0x0U)
 
 /* Partition boundaries (128 KiB block indices) */
 #define MTD1_UBOOT_START_BLK	1U
@@ -65,7 +70,7 @@
 #define UBI_PART_NR_BLKS	1612U	/* 0x0c980000 = 201.5 MiB (blocks 436..2047) */
 #define UBI_DEFAULT_SEQ		0x5a584257U
 
-#define BOOTWEB_VERSION		"v2.0"
+#define BOOTWEB_VERSION		"v3.2"
 #define BOOTWEB_MAX_UIMAGE_SIZE	0x40000U /* 256 KiB (matches U-Boot nand read 0x40000) */
 
 /* Boot state in mtd6 */
@@ -195,6 +200,7 @@ void sha1_sum(const void *data, size_t len, uint8_t out[20]);
 int nand_init(uint8_t id_out[4]);
 int nand_block_is_bad(uint32_t block);
 int nand_read_page(uint32_t block, uint32_t page, uint8_t *buf);
+int nand_read_page_ex(uint32_t block, uint32_t page, uint8_t *buf, uint8_t *st_out);
 int nand_erase_block(uint32_t block);
 int nand_write_page(uint32_t block, uint32_t page, const uint8_t *buf);
 int nand_read_mtd_range(uint32_t mtd_idx, uint32_t offset, uint8_t *out, uint32_t len);
@@ -204,6 +210,7 @@ const char *hw_get_model_name(void);
 
 /* UBI & Flash manager (ubi_flash.c) */
 int uboot_env_ensure_order(void);
+int uboot_env_fix_bootargs(void);
 int zxbw_load_state(struct zxbw_state *st);
 int zxbw_save_state(const struct zxbw_state *st);
 void zxbw_get_identity(uint8_t mac[6], char sn[32]);
@@ -214,6 +221,7 @@ int ubi_rebuild_partition(char *msg_buf, size_t msg_sz);
 int mtd8_check_ubi(uint32_t *bad_cnt, uint32_t *kernel_bytes, uint32_t *avg_ec);
 int mtd8_load_fit_to_ram(uintptr_t dst_addr, uint32_t *out_size);
 int mtd8_flash_image(const uint8_t *img, size_t img_len, char *msg_buf, size_t msg_sz);
+int ubi_kernel_diag(char *buf, size_t sz);
 int bootweb_self_update(const uint8_t *img, size_t img_len, char *msg_buf, size_t msg_sz);
 
 /* Ethernet & HTTP recovery server (eth_httpd.c) */

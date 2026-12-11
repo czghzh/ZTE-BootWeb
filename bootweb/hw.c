@@ -589,6 +589,11 @@ static int spinand_wait_ready(uint8_t *status_out)
 
 static int spinand_load_page_to_cache(uint32_t page_idx, uint8_t *status_out)
 {
+	/* Commands issued while the die is busy are ignored, which would leave
+	 * the page cache holding the previously programmed/read page.  Make
+	 * sure the previous program/erase has finished before 0x13. */
+	if (spinand_wait_ready(NULL) != 0)
+		return -1;
 	if (spifc_exec(0x13, 3, page_idx, 0, 0, NULL, NULL, 0) != 0)
 		return -1;
 	return spinand_wait_ready(status_out);
@@ -648,7 +653,7 @@ int nand_block_is_bad(uint32_t block)
 		uint32_t page_idx = block * NAND_PAGES_PER_BLK + p;
 		if (spinand_load_page_to_cache(page_idx, NULL) != 0)
 			return 1;
-		if (spifc_exec(0x03, 2, NAND_PAGE_SIZE, 1, 0, NULL, oob, 2) != 0)
+		if (spifc_exec(0x03, 2, NAND_PLANE_COL(block) + NAND_PAGE_SIZE, 1, 0, NULL, oob, 2) != 0)
 			return 1;
 		if (oob[0] != 0xffU)
 			return 1;
@@ -656,7 +661,7 @@ int nand_block_is_bad(uint32_t block)
 	return 0;
 }
 
-int nand_read_page(uint32_t block, uint32_t page, uint8_t *buf)
+int nand_read_page_ex(uint32_t block, uint32_t page, uint8_t *buf, uint8_t *st_out)
 {
 	uint8_t st = 0;
 	uint32_t page_idx;
@@ -667,12 +672,22 @@ int nand_read_page(uint32_t block, uint32_t page, uint8_t *buf)
 	page_idx = block * NAND_PAGES_PER_BLK + page;
 	if (spinand_load_page_to_cache(page_idx, &st) != 0)
 		return -1;
+	if (st_out)
+		*st_out = st;
 	/* ECC status bits[5:4] == 2 indicates uncorrectable ECC on HYF2GQ4 */
 	if ((st & 0x30U) == 0x20U)
 		bprintf("[NAND] warn: uncorrectable ECC blk=%u pg=%u st=0x%02x\n",
 			block, page, st);
+	/* Give the die a few us after OIP clears before draining the cache:
+	 * some batches return stale cache data if 0x03 follows 0x13 too soon. */
+	udelay(5);
 
-	return spifc_exec(0x03, 2, 0, 1, 0, NULL, buf, NAND_PAGE_SIZE);
+	return spifc_exec(0x03, 2, NAND_PLANE_COL(block), 1, 0, NULL, buf, NAND_PAGE_SIZE);
+}
+
+int nand_read_page(uint32_t block, uint32_t page, uint8_t *buf)
+{
+	return nand_read_page_ex(block, page, buf, NULL);
 }
 
 int nand_erase_block(uint32_t block)
@@ -712,7 +727,7 @@ int nand_write_page(uint32_t block, uint32_t page, const uint8_t *buf)
 	row_addr = block * NAND_PAGES_PER_BLK + page;
 	if (spinand_write_enable() != 0)
 		return -1;
-	if (spifc_exec(0x02, 2, 0, 0, 1, buf, NULL, NAND_PAGE_SIZE) != 0)
+	if (spifc_exec(0x02, 2, NAND_PLANE_COL(block), 0, 1, buf, NULL, NAND_PAGE_SIZE) != 0)
 		return -1;
 	if (spifc_exec(0x10, 3, row_addr, 0, 0, NULL, NULL, 0) != 0)
 		return -1;

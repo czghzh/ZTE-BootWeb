@@ -208,7 +208,7 @@ static int parse_vid_hdr(const uint8_t *vid, uint32_t *vol_id, uint32_t *lnum,
 	*lnum = be32_r(vid + 12);
 	*data_size = be32_r(vid + 20);
 	*data_crc = be32_r(vid + 32);
-	*sqnum = ((uint64_t)be32_r(vid + 48) << 32) | be32_r(vid + 52);
+	*sqnum = ((uint64_t)be32_r(vid + 40) << 32) | be32_r(vid + 44);
 	return 0;
 }
 
@@ -277,7 +277,6 @@ static int scan_ubi_kernel_fast(uint32_t *k_vol_out, uint32_t *k_lebs_out)
 	uint16_t vtbl_peb[2] = { 0xffff, 0xffff };
 	uint64_t vtbl_sq[2] = { 0, 0 };
 	uint32_t k_vol = 0;
-	int have_vtbl = 0;
 
 	for (i = 0; i < UBI_PART_NR_BLKS; i++) {
 		g_k_peb[i] = 0xffff;
@@ -294,8 +293,16 @@ static int scan_ubi_kernel_fast(uint32_t *k_vol_out, uint32_t *k_lebs_out)
 
 		if (is_part_block_bad(i))
 			continue;
-		if (nand_read_page(blk, 1, pg) != 0)
-			continue;
+		{
+			int rr;
+			for (rr = 0; rr < 3; rr++) {
+				if (nand_read_page(blk, 1, pg) == 0)
+					break;
+				udelay(1000);
+			}
+			if (rr == 3)
+				continue;
+		}
 		if (parse_vid_hdr(pg, &vid_vol, &lnum, &vtype, &cflag,
 				  &dsz, &dcrc, &sq) != 0)
 			continue;
@@ -305,16 +312,12 @@ static int scan_ubi_kernel_fast(uint32_t *k_vol_out, uint32_t *k_lebs_out)
 		g_vid_sq[i] = sq;
 
 		if (vid_vol == UBI_LAYOUT_VOL_ID && lnum < 2) {
-			if (vtbl_peb[lnum] == 0xffff || sq >= vtbl_sq[lnum]) {
+			if (vtbl_peb[lnum] == 0xffff || sq > vtbl_sq[lnum]) {
 				vtbl_peb[lnum] = (uint16_t)blk;
 				vtbl_sq[lnum] = sq;
-				have_vtbl = 1;
 			}
 		}
 	}
-
-	if (!have_vtbl)
-		return -1;
 
 	/* Read vtbl from LEB 0 or LEB 1 (fits in 11 pages: 128*172 = 22016 B) */
 	{
@@ -336,6 +339,28 @@ static int scan_ubi_kernel_fast(uint32_t *k_vol_out, uint32_t *k_lebs_out)
 				break;
 			v_ok = 0;
 		}
+		if (!v_ok) {
+			/* Fallback: a stale or partial layout-VID PEB may have won
+			 * the sqnum tie-break while holding an incomplete VTBL
+			 * payload.  Try every block that advertises a layout VID. */
+			for (i = 0; i < UBI_PART_NR_BLKS && !v_ok; i++) {
+				uint32_t p;
+				if (g_vid_vol[i] != UBI_LAYOUT_VOL_ID ||
+				    g_vid_lnum[i] >= 2)
+					continue;
+				v_ok = 1;
+				for (p = 0; p < 11; p++) {
+					if (nand_read_page(UBI_PART_START_BLK + i,
+							   2 + p,
+							   vtbl_buf + p * NAND_PAGE_SIZE) != 0) {
+						v_ok = 0;
+						break;
+					}
+				}
+				if (v_ok && find_kernel_vol_from_vtbl(vtbl_buf, &k_vol) != 0)
+					v_ok = 0;
+			}
+		}
 		if (!v_ok)
 			return -1;
 	}
@@ -353,7 +378,7 @@ static int scan_ubi_kernel_fast(uint32_t *k_vol_out, uint32_t *k_lebs_out)
 			sq = g_vid_sq[i];
 			if (lnum >= UBI_PART_NR_BLKS)
 				continue;
-			if (g_k_peb[lnum] == 0xffff || sq >= g_k_sq[lnum]) {
+			if (g_k_peb[lnum] == 0xffff || sq > g_k_sq[lnum]) {
 				g_k_peb[lnum] = (uint16_t)(UBI_PART_START_BLK + i);
 				g_k_sq[lnum] = sq;
 				if (!any || lnum + 1 > max_lnum)
@@ -363,6 +388,31 @@ static int scan_ubi_kernel_fast(uint32_t *k_vol_out, uint32_t *k_lebs_out)
 		}
 		if (!any)
 			return -1;
+		/* Stale PEBs from an older flash can win the sqnum tie-break
+		 * while their data pages are shifted.  For the first kernel LEB
+		 * prefer a copy whose payload really starts with a FIT header. */
+		if (g_k_peb[0] != 0xffff) {
+			static uint8_t chk[NAND_PAGE_SIZE];
+			uint32_t best = 0xffff, j;
+			uint64_t best_sq = 0;
+			int fit_ok = 0;
+			for (j = 0; j < UBI_PART_NR_BLKS; j++) {
+				uint32_t blk2;
+				if (g_vid_vol[j] != k_vol || g_vid_lnum[j] != 0)
+					continue;
+				blk2 = UBI_PART_START_BLK + j;
+				if (nand_read_page(blk2, 2, chk) != 0 ||
+				    be32_r(chk) != FDT_MAGIC)
+					continue;
+				if (!fit_ok || g_vid_sq[j] > best_sq) {
+					best = (uint16_t)blk2;
+					best_sq = g_vid_sq[j];
+					fit_ok = 1;
+				}
+			}
+			if (fit_ok)
+				g_k_peb[0] = best;
+		}
 		if (k_vol_out)
 			*k_vol_out = k_vol;
 		if (k_lebs_out)
@@ -375,25 +425,28 @@ static int verify_kernel_fit_header(uint32_t *kernel_bytes_out)
 {
 	static uint8_t pg[NAND_PAGE_SIZE];
 	uint32_t k_vol = 0, k_lebs = 0, total_sz;
+	int attempt;
 
 	if (kernel_bytes_out)
 		*kernel_bytes_out = 0;
-	if (scan_ubi_kernel_fast(&k_vol, &k_lebs) != 0)
-		return -1;
-	if (g_k_peb[0] == 0xffff)
-		return -1;
-	if (nand_read_page(g_k_peb[0], 2, pg) != 0)
-		return -1;
-	if (be32_r(pg) != FDT_MAGIC)
-		return -1;
-	total_sz = be32_r(pg + 4);
-	if (total_sz < 64 || total_sz > FIT_MAX_SIZE)
-		return -1;
-	if ((total_sz + UBI_LEB_SIZE - 1U) / UBI_LEB_SIZE > k_lebs)
-		return -1;
-	if (kernel_bytes_out)
-		*kernel_bytes_out = total_sz;
-	return 0;
+	/* A cold NAND may return one bad read right after power-up; retry a
+	 * few times before declaring the kernel volume invalid. */
+	for (attempt = 0; attempt < 3; attempt++) {
+		if (scan_ubi_kernel_fast(&k_vol, &k_lebs) == 0 &&
+		    g_k_peb[0] != 0xffff &&
+		    nand_read_page(g_k_peb[0], 2, pg) == 0 &&
+		    be32_r(pg) == FDT_MAGIC) {
+			total_sz = be32_r(pg + 4);
+			if (total_sz >= 64 && total_sz <= FIT_MAX_SIZE &&
+			    (total_sz + UBI_LEB_SIZE - 1U) / UBI_LEB_SIZE <= k_lebs) {
+				if (kernel_bytes_out)
+					*kernel_bytes_out = total_sz;
+				return 0;
+			}
+		}
+		udelay(3000);
+	}
+	return -1;
 }
 
 void ubi_get_status(int *ubi_ready, int *fw_ok, uint32_t *bad_cnt,
@@ -509,6 +562,264 @@ void ubi_get_status(int *ubi_ready, int *fw_ok, uint32_t *bad_cnt,
 		*avg_ec = s_ubi_cache.avg_ec;
 }
 
+static int fdt_next_token(const uint8_t *dtb, uint32_t struct_end,
+			  uint32_t strings_off, uint32_t strings_sz,
+			  uint32_t *pos_io, uint32_t *tok_out,
+			  const char **str_out, uint32_t *prop_len_out,
+			  uint32_t *prop_val_off);
+
+/* Walk the FIT, find the kernel image data and its crc32 hash value, and
+ * compare them.  u-boot runs exactly this check in bootm; doing it here
+ * tells us whether BootWeb loaded the kernel image intact. */
+static int fit_kernel_crc_check(uintptr_t fit_addr, uint32_t fit_len,
+				uint32_t *calc_out, uint32_t *stored_out,
+				uint32_t *len_out)
+{
+	const uint8_t *fit = (const uint8_t *)fit_addr;
+	uint32_t totalsize, struct_off, strings_off, strings_sz, struct_sz;
+	uint32_t struct_end, pos, depth = 0;
+	int in_images = 0, in_img = 0, in_hash = 0, have_crc = 0, have_val = 0;
+	uint32_t data_off = 0, data_len = 0, stored = 0;
+
+	if (fit_len < 40U || be32_r(fit) != FDT_MAGIC)
+		return -1;
+	totalsize = be32_r(fit + 4U);
+	struct_off = be32_r(fit + 8U);
+	strings_off = be32_r(fit + 12U);
+	strings_sz = be32_r(fit + 32U);
+	struct_sz = be32_r(fit + 36U);
+	if (totalsize > fit_len || struct_off < 40U || struct_off > totalsize ||
+	    struct_sz > totalsize - struct_off || strings_off > totalsize ||
+	    strings_sz > totalsize - strings_off)
+		return -1;
+	struct_end = struct_off + struct_sz;
+	pos = struct_off;
+	while (pos < struct_end) {
+		uint32_t tok = 0, plen = 0, pval_off = 0;
+		const char *sname = NULL;
+
+		if (fdt_next_token(fit, struct_end, strings_off, strings_sz,
+				   &pos, &tok, &sname, &plen, &pval_off) != 0)
+			break;
+		if (tok == FDT_END)
+			break;
+		if (tok == FDT_BEGIN_NODE) {
+			depth++;
+			if (depth == 2 && bw_strcmp(sname, "images") == 0) {
+				in_images = 1;
+			} else if (in_images && depth == 3) {
+				in_img = (bw_strncmp(sname, "kernel", 6) == 0);
+				in_hash = 0;
+			} else if (in_img && depth == 4 &&
+				   bw_strncmp(sname, "hash", 4) == 0) {
+				in_hash = 1;
+				have_crc = 0;
+			}
+		} else if (tok == FDT_PROP) {
+			if (in_img && depth == 3 && bw_strcmp(sname, "data") == 0) {
+				data_off = pval_off;
+				data_len = plen;
+			} else if (in_hash && depth == 4) {
+				if (bw_strcmp(sname, "algo") == 0 && plen >= 5U &&
+				    bw_strcmp((const char *)(fit + pval_off), "crc32") == 0)
+					have_crc = 1;
+				else if (bw_strcmp(sname, "value") == 0 && plen == 4U &&
+					 have_crc) {
+					stored = be32_r(fit + pval_off);
+					have_val = 1;
+				}
+			}
+		} else if (tok == FDT_END_NODE) {
+			if (depth == 4 && in_hash)
+				in_hash = 0;
+			else if (depth == 3 && in_img)
+				in_img = 0;
+			else if (depth == 2 && in_images)
+				in_images = 0;
+			if (depth > 0)
+				depth--;
+		}
+	}
+	if (!have_crc || !have_val || data_len == 0)
+		return -1;
+	*calc_out = crc32_ieee(fit + data_off, data_len);
+	*stored_out = stored;
+	*len_out = data_len;
+	return 0;
+}
+
+int ubi_kernel_diag(char *buf, size_t sz)
+{
+	static uint8_t pg[NAND_PAGE_SIZE];
+	uint32_t k_vol = 0, k_lebs = 0, i;
+	int rc, ready = 0, fw = 0;
+	uint32_t bad = 0, kb = 0, avg = 0;
+	size_t n = 0;
+
+	if (!buf || sz < 64)
+		return -1;
+	buf[0] = '\0';
+
+#define DIAG_ADD(...) do { \
+	if (n + 1U < sz) { \
+		int _r = bsnprintf(buf + n, sz - n, __VA_ARGS__); \
+		if (_r > 0) \
+			n += (size_t)_r; \
+		if (n >= sz) \
+			n = sz - 1U; \
+	} \
+} while (0)
+
+	rc = scan_ubi_kernel_fast(&k_vol, &k_lebs);
+	DIAG_ADD("scan=%d kvol=%u klebs=%u\n", rc, k_vol, k_lebs);
+	for (i = 0; i < 6U; i++)
+		DIAG_ADD("peb%u=%u ", i, g_k_peb[i]);
+	DIAG_ADD("\n");
+	for (i = 0; i < 4U; i++) {
+		uint32_t v = 0, l = 0, d = 0, dc = 0;
+		uint8_t t = 0, c = 0;
+		uint64_t s = 0;
+		if (nand_read_page(UBI_PART_START_BLK + i, 1, pg) == 0) {
+			DIAG_ADD("v%u=%02x%02x%02x%02x %02x%02x%02x%02x rc=%d\n",
+				 i, pg[0], pg[1], pg[2], pg[3],
+				 pg[4], pg[5], pg[6], pg[7],
+				 parse_vid_hdr(pg, &v, &l, &t, &c, &d, &dc, &s));
+		} else {
+			DIAG_ADD("v%u read fail\n", i);
+		}
+	}
+	for (i = 0; i < 3U; i++) {
+		uint64_t e2 = 0;
+		uint32_t s2 = 0;
+		if (nand_read_page(UBI_PART_START_BLK + i, 0, pg) == 0 &&
+		    parse_ec_hdr(pg, &e2, &s2) == 0)
+			DIAG_ADD("iseq%u=%08x ", i, s2);
+	}
+	DIAG_ADD("\n");
+	if (rc == 0 && g_k_peb[0] != 0xffff) {
+		if (nand_read_page(g_k_peb[0], 2, pg) == 0) {
+			DIAG_ADD("magic=%08x sz=%u\n", be32_r(pg), be32_r(pg + 4));
+			DIAG_ADD("p2=%02x%02x%02x%02x %02x%02x%02x%02x\n",
+				 pg[0], pg[1], pg[2], pg[3],
+				 pg[4], pg[5], pg[6], pg[7]);
+			{
+				uint32_t v2 = 0, l2 = 0, d2 = 0, dc2 = 0;
+				uint8_t t2 = 0, c2 = 0;
+				uint64_t sq2 = 0;
+				if (nand_read_page(g_k_peb[0], 1, pg) == 0 &&
+				    parse_vid_hdr(pg, &v2, &l2, &t2, &c2,
+						  &d2, &dc2, &sq2) == 0)
+					DIAG_ADD("vsq=%llu\n",
+						 (unsigned long long)sq2);
+			}
+			{
+				uint64_t e3 = 0;
+				uint32_t s3 = 0;
+				if (nand_read_page(g_k_peb[0], 0, pg) == 0)
+					DIAG_ADD("k0p0=%02x%02x%02x%02x ecrc=%d iseq=%08x\n",
+						 pg[0], pg[1], pg[2], pg[3],
+						 parse_ec_hdr(pg, &e3, &s3), s3);
+			}
+			{
+				uint32_t m1 = 0, m3 = 0, m2b = 0;
+				if (nand_read_page(g_k_peb[0], 1, pg) == 0)
+					m1 = be32_r(pg);
+				if (nand_read_page(g_k_peb[0], 3, pg) == 0)
+					m3 = be32_r(pg);
+				if (nand_read_page(g_k_peb[0], 2, pg) == 0)
+					m2b = be32_r(pg);
+				DIAG_ADD("p1=%08x p2b=%08x p3=%08x\n", m1, m2b, m3);
+			}
+		} else {
+			DIAG_ADD("p2 read fail\n");
+		}
+	}
+	ubi_get_status(&ready, &fw, &bad, &kb, &avg);
+	DIAG_ADD("ready=%d fw=%d bad=%u kb=%u avg=%u seq=%08x\n",
+		 ready, fw, bad, kb, avg, s_ubi_cache.active_seq);
+	DIAG_ADD("kfit=%u\n", g_k_peb[0]);
+	{
+		uint32_t fsz = 0, cc = 0, ss = 0, ll = 0;
+		int lr = mtd8_load_fit_to_ram(0x8c000000UL, &fsz);
+		DIAG_ADD("fitload=%d", lr);
+		if (lr == 0) {
+			DIAG_ADD(" sz=%u", fsz);
+			if (fit_kernel_crc_check(0x8c000000UL, fsz, &cc, &ss, &ll) == 0)
+				DIAG_ADD(" fitcrc=%s calc=%08x stored=%08x len=%u",
+					 cc == ss ? "OK" : "BAD", cc, ss, ll);
+			else
+				DIAG_ADD(" fitcrc=parsefail");
+		}
+		DIAG_ADD("\n");
+	}
+	{
+		static uint8_t envb[NAND_BLOCK_SIZE];
+		uint32_t eb = MTD1_ENV_START_BLK, ep;
+		int envok = 0, envroot = 0, envold = 0;
+		char bc[96];
+		int bi = 0;
+
+		if (nand_block_is_bad(eb) && !nand_block_is_bad(eb + 1U))
+			eb++;
+		for (ep = 0; ep < NAND_PAGES_PER_BLK; ep++) {
+			if (nand_read_page(eb, ep, envb + ep * NAND_PAGE_SIZE) != 0)
+				break;
+		}
+		if (ep == NAND_PAGES_PER_BLK &&
+		    le32_r(envb) == crc32_ieee(envb + 4, NAND_BLOCK_SIZE - 4U)) {
+			uint32_t q;
+			const char *need = "root=/dev/ubiblock0_1";
+			const char *oldc = "setenv bootargs;";
+			envok = 1;
+			for (q = 0; q + 21U <= NAND_BLOCK_SIZE; q++) {
+				if (bw_memcmp(envb + q, need, 21U) == 0) {
+					envroot = 1;
+					break;
+				}
+			}
+			for (q = 0; q + 16U <= NAND_BLOCK_SIZE; q++) {
+				if (bw_memcmp(envb + q, oldc, 16U) == 0) {
+					envold = 1;
+					break;
+				}
+			}
+			for (q = 4; q + 8U <= NAND_BLOCK_SIZE; q++) {
+				if (bw_memcmp(envb + q, "bootcmd=", 8U) == 0) {
+					q += 8U;
+					while (q < NAND_BLOCK_SIZE && bi < 90 &&
+					       envb[q] >= 0x20 && envb[q] < 0x7f)
+						bc[bi++] = (char)envb[q++];
+					break;
+				}
+			}
+		}
+		bc[bi] = '\0';
+		DIAG_ADD("envblk=%u envcrc=%d envroot=%d envold=%d\n",
+			 eb, envok, envroot, envold);
+		if (bi)
+			DIAG_ADD("bc=%s\n", bc);
+	}
+	{
+		struct zxbw_state st;
+		zxbw_load_state(&st);
+		{
+		uint32_t v = 0, l = 0, d = 0, dc = 0;
+		uint8_t t = 0, c = 0;
+		uint64_t sq = 0;
+		int rr = nand_read_page(UBI_PART_START_BLK + 4, 1, pg);
+		DIAG_ADD("k0rc=%d", rr);
+		if (rr == 0)
+			DIAG_ADD(" rc=%d", parse_vid_hdr(pg, &v, &l, &t, &c,
+							 &d, &dc, &sq));
+		DIAG_ADD("\n");
+	}
+	DIAG_ADD("mode=%u flags=%08x\n", st.mode, st.reserved0);
+	}
+#undef DIAG_ADD
+	buf[n] = '\0';
+	return (int)n;
+}
+
 int mtd8_check_ubi(uint32_t *bad_cnt, uint32_t *kernel_bytes, uint32_t *avg_ec)
 {
 	int ready = 0, f_ok = 0;
@@ -586,6 +897,7 @@ static int patch_inner_dtb_large_ubi(uint8_t *dtb, uint32_t dtb_len)
 	uint32_t pos;
 	int depth = 0, in_k2 = 0, k2_depth = -1;
 	int in_del = 0, del_depth = -1;
+	int in_chosen = 0, chosen_depth = -1;
 	int modified = 0;
 
 	if (dtb_len < 40U || be32_r(dtb) != FDT_MAGIC)
@@ -624,9 +936,37 @@ static int patch_inner_dtb_large_ubi(uint8_t *dtb, uint32_t dtb_len)
 				} else if (is_legacy_merged_part(sname)) {
 					in_del = 1;
 					del_depth = depth;
+				} else if (bw_strcmp(sname, "chosen") == 0) {
+					in_chosen = 1;
+					chosen_depth = depth;
 				}
 			}
 		} else if (tok == FDT_PROP) {
+			if (!in_del && in_chosen && depth == chosen_depth &&
+			    bw_strcmp(sname, "bootargs") == 0 && plen >= 60U) {
+				/* BootWeb 由 u-boot 的 bootcmd 以 bootm 引导，bootcmd
+				 * 里的 setenv bootargs 会清掉环境变量，内核只能看到
+				 * FIT 内 DTB 的 /chosen/bootargs（原厂只给 console）。
+				 * 这里补上根文件系统参数，否则内核无 root= 直接卡死。 */
+				static const char want[] =
+					"console=ttyAMA0 root=/dev/ubiblock0_1 rootfstype=squashfs";
+				uint8_t *v = dtb + pval_off;
+				uint32_t i;
+				int has_root = 0;
+
+				for (i = 0; i + 5U <= plen; i++) {
+					if (bw_strncmp((const char *)(v + i), "root=", 5) == 0) {
+						has_root = 1;
+						break;
+					}
+				}
+				if (!has_root) {
+					bw_memcpy(v, want, sizeof(want));
+					for (i = sizeof(want); i < plen; i++)
+						v[i] = 0;
+					modified = 1;
+				}
+			}
 			if (!in_del && in_k2 && depth == k2_depth &&
 			    bw_strcmp(sname, "reg") == 0 && plen == 8U) {
 				uint32_t p_addr = be32_r(dtb + pval_off);
@@ -650,6 +990,10 @@ static int patch_inner_dtb_large_ubi(uint8_t *dtb, uint32_t dtb_len)
 			if (in_k2 && depth == k2_depth) {
 				in_k2 = 0;
 				k2_depth = -1;
+			}
+			if (in_chosen && depth == chosen_depth) {
+				in_chosen = 0;
+				chosen_depth = -1;
 			}
 			if (depth > 0)
 				depth--;
@@ -777,12 +1121,50 @@ int patch_fit_fdt_large_ubi(uint8_t *fit, uint32_t fit_len)
 	return any_patched;
 }
 
+/* Read one page with a per-byte majority vote over up to three reads.
+ * The SPIFC/SPI-NAND path on F7610U occasionally returns a stale page
+ * cache (partial or previous-page data) while still reporting success, which
+ * silently corrupts the FIT image and makes U-Boot reject it as
+ * "Bad FIT kernel image format". Voting plus the whole-image CRC gate in the
+ * caller turns that into a detectable, retryable condition. */
+static int nand_read_page_vote(uint32_t blk, uint32_t pg, uint8_t *out)
+{
+	static uint8_t b1[NAND_PAGE_SIZE];
+	static uint8_t b2[NAND_PAGE_SIZE];
+	int t, i;
+
+	for (t = 0; t < 6; t++) {
+		if (nand_read_page(blk, pg, out) != 0)
+			continue;
+		if (nand_read_page(blk, pg, b1) != 0)
+			continue;
+		if (bw_memcmp(out, b1, NAND_PAGE_SIZE) == 0)
+			return 0;
+		if (nand_read_page(blk, pg, b2) != 0)
+			continue;
+		for (i = 0; i < (int)NAND_PAGE_SIZE; i++) {
+			uint8_t a = out[i], c = b1[i], d = b2[i];
+			if (a == c || a == d)
+				out[i] = a;
+			else
+				out[i] = c;	/* c == d, or fall back */
+		}
+		return 0;
+	}
+	bprintf("[BootWeb] warn: page read kept disagreeing blk=%u pg=%u\n",
+		blk, pg);
+	return -1;
+}
+
 int mtd8_load_fit_to_ram(uintptr_t dst_addr, uint32_t *out_size)
 {
 	uint8_t *dst = (uint8_t *)dst_addr;
 	uint32_t k_vol = 0, k_lebs = 0, need_lebs, lnum;
 	uint32_t total_sz = 0, copied = 0;
+	int attempt;
+	uint32_t cc = 0, ss = 0, ll = 0;
 
+	for (attempt = 0; attempt < 3; attempt++) {
 	if (scan_ubi_kernel_fast(&k_vol, &k_lebs) != 0) {
 		bprintf("[BootWeb] No valid UBI kernel found\n");
 		return -1;
@@ -791,7 +1173,7 @@ int mtd8_load_fit_to_ram(uintptr_t dst_addr, uint32_t *out_size)
 		return -1;
 
 	/* Read first LEB page 2 to inspect FIT header */
-	if (nand_read_page(g_k_peb[0], 2, dst) != 0)
+	if (nand_read_page_vote(g_k_peb[0], 2, dst) != 0)
 		return -1;
 	if (be32_r(dst) != FDT_MAGIC) {
 		bprintf("[BootWeb] Invalid FIT magic in kernel vol: 0x%08x\n",
@@ -810,6 +1192,7 @@ int mtd8_load_fit_to_ram(uintptr_t dst_addr, uint32_t *out_size)
 		return -1;
 	}
 
+	copied = 0;
 	for (lnum = 0; lnum < need_lebs; lnum++) {
 		uint32_t blk = g_k_peb[lnum];
 		uint32_t p;
@@ -818,19 +1201,29 @@ int mtd8_load_fit_to_ram(uintptr_t dst_addr, uint32_t *out_size)
 			return -1;
 		}
 		for (p = 2; p < NAND_PAGES_PER_BLK && copied < total_sz; p++) {
-			if (nand_read_page(blk, p, dst + copied) != 0)
+			if (nand_read_page_vote(blk, p, dst + copied) != 0)
 				return -1;
 			copied += NAND_PAGE_SIZE;
 		}
 	}
 
 	if (patch_fit_fdt_large_ubi(dst, total_sz))
-		bprintf("[BootWeb] Patched legacy kernel FIT FDT for unified 201.5 MiB UBI\n");
+		bprintf("[BootWeb] Patched kernel FIT FDT (bootargs + unified 201.5 MiB UBI)\n");
 
 	dcache_clean_range(dst, (total_sz + 4095U) & ~4095U);
 	if (out_size)
 		*out_size = total_sz;
+	if (fit_kernel_crc_check(dst_addr, total_sz, &cc, &ss, &ll) == 0 &&
+	    cc != ss) {
+		bprintf("[BootWeb] warn: kernel FIT crc mismatch (calc 0x%08x != 0x%08x), retry %d\n",
+			cc, ss, attempt + 1);
+		udelay(3000);
+		continue;
+	}
 	return 0;
+	}
+	bprintf("[BootWeb] error: kernel FIT keeps failing crc check\n");
+	return -1;
 }
 
 /* ---------- Flashing engine (rebuild UBI, factory-ubi.bin & sysupgrade.bin) ---------- */
@@ -848,6 +1241,51 @@ static void build_clean_ec_page(uint8_t *pg, uint64_t ec, uint32_t img_seq)
 	be32_w(pg + 24, img_seq);
 	crc = crc32_ubi_raw(0xffffffffU, pg, 60);
 	be32_w(pg + 60, crc);
+}
+
+/* Read back page 0 and compare the full 64-byte EC header (not just the
+ * magic).  Retries a few times because a marginal block may need a moment
+ * after program before it reads back correctly. */
+static int verify_ec_header(uint32_t blk, const uint8_t *expected, uint8_t *st_out)
+{
+	static uint8_t tmp[NAND_PAGE_SIZE];
+	uint8_t st = 0;
+	int k;
+
+	for (k = 0; k < 3; k++) {
+		if (nand_read_page_ex(blk, 0, tmp, &st) == 0 &&
+		    bw_memcmp(tmp, expected, 64) == 0)
+			return 0;
+		udelay(2000);
+	}
+	if (st_out)
+		*st_out = st;
+	return -1;
+}
+
+/* Program one page and read it back; a worn block can accept a program
+ * command yet return different data, which silently corrupts the kernel
+ * LEBs.  Every written page is verified so a bad block is skipped at
+ * write time instead of producing an unbootable UBI. */
+static int write_page_verified(uint32_t blk, uint32_t p, const uint8_t *src)
+{
+	static uint8_t rb[NAND_PAGE_SIZE];
+	int t;
+
+	if (nand_write_page(blk, p, src) != 0)
+		return -1;
+	/* The SPI-NAND cache read occasionally returns the previous page's
+	 * content if it is drained too soon after the load command (the same
+	 * stale-cache effect the boot scanner guards against).  Re-read a few
+	 * times before declaring the program bad, so a healthy block is never
+	 * dropped just because the first read-back was stale. */
+	for (t = 0; t < 3; t++) {
+		if (nand_read_page(blk, p, rb) == 0 &&
+		    bw_memcmp(rb, src, NAND_PAGE_SIZE) == 0)
+			return 0;
+		udelay(200);
+	}
+	return -1;
 }
 
 static void build_vid_page(uint8_t *pg, uint32_t vol_id, uint32_t lnum)
@@ -1064,10 +1502,15 @@ int ubi_rebuild_partition(char *msg_buf, size_t msg_sz)
 			bsnprintf(msg_buf, msg_sz, "重建 UBI 失败：写入头部 %u 出错", blk);
 			return -1;
 		}
-		if (nand_read_page(blk, 0, pg) != 0 || be32_r(pg) != UBI_EC_MAGIC) {
+		if (verify_ec_header(blk, pg, NULL) != 0) {
+			/* A worn block may program "successfully" but fail
+			 * read-back.  Mark it bad for this session and move on
+			 * instead of aborting the whole rebuild. */
+			s_bad_blk[i] = 1;
+			good--;
+			bprintf("[BootWeb] rebuild: blk %u verify failed, skipped as bad\n", blk);
 			ubi_invalidate_cache();
-			bsnprintf(msg_buf, msg_sz, "重建 UBI 失败：回读校验 %u 出错", blk);
-			return -1;
+			continue;
 		}
 		formatted++;
 		if ((formatted % 32U) == 0U)
@@ -1106,7 +1549,7 @@ static int flash_raw_ubi_to_part(const uint8_t *ubi, size_t ubi_len,
 	static uint32_t old_seq_arr[UBI_PART_NR_BLKS];
 	static uint8_t ec_valid_arr[UBI_PART_NR_BLKS];
 	uint32_t i, good_blks = 0, need_pebs;
-	uint32_t target_seq, wrote_peb = 0;
+	uint32_t target_seq, wrote_peb = 0, skipped = 0;
 
 	if (ubi_len < 2U * NAND_BLOCK_SIZE || (ubi_len % NAND_BLOCK_SIZE) != 0) {
 		bsnprintf(msg_buf, msg_sz, "无效的 UBI 镜像大小 (%u)", (unsigned)ubi_len);
@@ -1117,7 +1560,12 @@ static int flash_raw_ubi_to_part(const uint8_t *ubi, size_t ubi_len,
 		return -1;
 	}
 
-	target_seq = s_ubi_cache.active_seq ? s_ubi_cache.active_seq : UBI_DEFAULT_SEQ;
+	/* Bump the sequence number on every flash: a block whose erase failed
+	 * may still hold a stale VID page from an earlier attempt.  Stale
+	 * pages carry the old sequence (and sqnum 0), so a fresh sequence on
+	 * the new copies makes the boot scanner always prefer the new ones. */
+	target_seq = s_ubi_cache.active_seq ? (s_ubi_cache.active_seq + 1U)
+					    : UBI_DEFAULT_SEQ;
 	need_pebs = (uint32_t)(ubi_len / NAND_BLOCK_SIZE);
 
 	for (i = 0; i < UBI_PART_NR_BLKS; i++) {
@@ -1156,34 +1604,75 @@ static int flash_raw_ubi_to_part(const uint8_t *ubi, size_t ubi_len,
 
 		if (wrote_peb < need_pebs) {
 			const uint8_t *peb_src = ubi + (size_t)wrote_peb * NAND_BLOCK_SIZE;
-			uint32_t p;
+			uint8_t ec_hdr[64];
+			uint8_t vst = 0;
+			int attempt, ok = 0;
 
-			if (nand_erase_block(blk) != 0) {
-				ubi_invalidate_cache();
-				bsnprintf(msg_buf, msg_sz, "擦除物理块 %u 失败", blk);
-				return -1;
-			}
+			/* Three attempts per block: a single marginal block must not
+			 * abort the whole flash. */
+			for (attempt = 0; attempt < 3 && !ok; attempt++) {
+				uint32_t p;
+				int wfail = 0;
 
-			build_clean_ec_page(pg, ec, target_seq);
-			if (nand_write_page(blk, 0, pg) != 0) {
-				ubi_invalidate_cache();
-				bsnprintf(msg_buf, msg_sz, "写入 EC 头失败 (%u)", blk);
-				return -1;
-			}
-			for (p = 1; p < NAND_PAGES_PER_BLK; p++) {
-				const uint8_t *src_pg = peb_src + p * NAND_PAGE_SIZE;
-				if (is_page_all_ff(src_pg))
+				if (attempt)
+					udelay(2000);
+				if (nand_erase_block(blk) != 0)
+					break;
+				build_clean_ec_page(pg, ec, target_seq);
+				bw_memcpy(ec_hdr, pg, sizeof(ec_hdr));
+				if (nand_write_page(blk, 0, pg) != 0)
 					continue;
-				if (nand_write_page(blk, p, src_pg) != 0) {
-					ubi_invalidate_cache();
-					bsnprintf(msg_buf, msg_sz, "写入数据失败 (%u:%u)", blk, p);
-					return -1;
+				for (p = 1; p < NAND_PAGES_PER_BLK; p++) {
+					const uint8_t *src_pg = peb_src + p * NAND_PAGE_SIZE;
+					if (is_page_all_ff(src_pg))
+						continue;
+					/* Re-stamp the VID page with this flash's
+					 * sequence number.  Stale VID pages left
+					 * behind by a block whose erase failed keep
+					 * sqnum 0, so the boot scanner (which
+					 * prefers the higher sqnum) always picks
+					 * the fresh copy instead of the stale one. */
+					if (p == 1 && be32_r(src_pg) == UBI_VID_MAGIC) {
+						bw_memcpy(pg1, src_pg, NAND_PAGE_SIZE);
+						be32_w(pg1 + 40, 0);
+						be32_w(pg1 + 44, target_seq);
+						be32_w(pg1 + 60,
+						       crc32_ubi_raw(0xffffffffU, pg1, 60));
+						if (write_page_verified(blk, p, pg1) != 0) {
+							wfail = 1;
+							break;
+						}
+						continue;
+					}
+					if (write_page_verified(blk, p, src_pg) != 0) {
+						wfail = 1;
+						break;
+					}
 				}
+				if (wfail)
+					continue;
+				if (verify_ec_header(blk, ec_hdr, &vst) == 0)
+					ok = 1;
 			}
-			if (nand_read_page(blk, 0, pg) != 0 || be32_r(pg) != UBI_EC_MAGIC) {
+
+			if (!ok) {
+				/* Worn block: program "succeeds" but read-back is
+				 * wrong (typically uncorrectable ECC).  Erase it so
+				 * no stale EC/VID/data pages survive as duplicate
+				 * LEBs, mark it bad for this session and use the
+				 * next good block. */
+				int er;
+				for (er = 0; er < 3; er++) {
+					if (nand_erase_block(blk) == 0)
+						break;
+					udelay(2000);
+				}
+				s_bad_blk[i] = 1;
+				skipped++;
+				bprintf("[BootWeb] blk %u 写后回读校验未通过 (st=0x%02x)，已擦除并改用后续块承载\n",
+					blk, vst);
 				ubi_invalidate_cache();
-				bsnprintf(msg_buf, msg_sz, "回读校验失败 (%u)", blk);
-				return -1;
+				continue;
 			}
 			wrote_peb++;
 			if ((wrote_peb % 16U) == 0 || wrote_peb == need_pebs)
@@ -1212,6 +1701,24 @@ static int flash_raw_ubi_to_part(const uint8_t *ubi, size_t ubi_len,
 	}
 	led_set(GPIO_LED_WAN, 1);
 
+	if (wrote_peb < need_pebs) {
+		ubi_invalidate_cache();
+		bsnprintf(msg_buf, msg_sz, "可用块不足：仅写入 %u/%u 个 PEB（%u 个块写后校验未通过）",
+			  wrote_peb, need_pebs, skipped);
+		return -1;
+	}
+
+	/* Re-scan the freshly written UBI: if the kernel volume or its FIT
+	 * header is unreadable the box would just fall back to this recovery
+	 * page on the next boot, so report it now instead of a false "done". */
+	if (verify_kernel_fit_header(NULL) != 0) {
+		ubi_invalidate_cache();
+		bsnprintf(msg_buf, msg_sz,
+			  "固件已写入但内核 FIT 校验失败（%u 个块写后校验未通过），请重新刷写或更换固件",
+			  skipped);
+		return -1;
+	}
+
 	{
 		struct zxbw_state st;
 		zxbw_load_state(&st);
@@ -1221,7 +1728,12 @@ static int flash_raw_ubi_to_part(const uint8_t *ubi, size_t ubi_len,
 	}
 
 	ubi_invalidate_cache();
-	bsnprintf(msg_buf, msg_sz, "固件写入并校验完成");
+	if (skipped)
+		bsnprintf(msg_buf, msg_sz,
+			  "固件写入并校验完成（%u 个块写后回读校验未通过，已跳过，其余块承载完整镜像）",
+			  skipped);
+	else
+		bsnprintf(msg_buf, msg_sz, "固件写入并校验完成");
 	return 0;
 }
 
@@ -1515,3 +2027,149 @@ int uboot_env_ensure_order(void)
 		env_blk, npages);
 	return 0;
 }
+
+/* 在 U-Boot 环境里把 bootcmd 的 "setenv bootargs;" 改成带 root= 的完整
+ * bootargs。u-boot 的 image_setup_libfdt()/fdt_chosen() 会用环境变量
+ * bootargs 覆盖 FIT 里 /chosen/bootargs，所以只改 FIT 不够。 */
+#define ENV_BOOTARGS_ARG	"console=ttyAMA0 root=/dev/ubiblock0_1 rootfstype=squashfs"
+
+static int env_substr(const char *hay, uint32_t hlen, const char *needle)
+{
+	uint32_t nl = (uint32_t)bw_strlen(needle), i;
+	if (nl == 0U || hlen < nl)
+		return -1;
+	for (i = 0; i + nl <= hlen; i++) {
+		if (bw_strncmp(hay + i, needle, nl) == 0)
+			return (int)i;
+	}
+	return -1;
+}
+
+int uboot_env_fix_bootargs(void)
+{
+	static uint8_t s_env_buf[NAND_BLOCK_SIZE];
+	static uint8_t s_env_new[NAND_BLOCK_SIZE];
+	static uint8_t pg[NAND_PAGE_SIZE];
+	uint32_t env_blk = 0;
+	int found_blk = 0;
+	uint32_t p, off, dst_off, npages;
+	uint32_t stored_crc, calc_crc;
+	uint32_t ent_off[96], ent_len[96];
+	int n = 0, bootcmd_idx = -1, i;
+	char newcmd[512];
+	uint32_t nl;
+	const char *bc;
+	const char *rest;
+	int hit;
+	uint32_t bl, rl;
+
+	for (env_blk = MTD1_ENV_START_BLK;
+	     env_blk < MTD1_ENV_START_BLK + MTD1_ENV_NR_BLKS; env_blk++) {
+		if (!nand_block_is_bad(env_blk)) {
+			found_blk = 1;
+			break;
+		}
+	}
+	if (!found_blk)
+		return -1;
+
+	for (p = 0; p < NAND_PAGES_PER_BLK; p++) {
+		if (nand_read_page(env_blk, p, s_env_buf + p * NAND_PAGE_SIZE) != 0)
+			return -1;
+	}
+	stored_crc = le32_r(s_env_buf);
+	calc_crc = crc32_ieee(s_env_buf + 4, NAND_BLOCK_SIZE - 4U);
+	if (stored_crc != calc_crc)
+		return -1;
+
+	off = 4;
+	while (off < NAND_BLOCK_SIZE && s_env_buf[off] != 0U &&
+	       s_env_buf[off] != 0xffU && n < 96) {
+		uint32_t end = off;
+		while (end < NAND_BLOCK_SIZE && s_env_buf[end] != 0U)
+			end++;
+		if (end >= NAND_BLOCK_SIZE)
+			return -1;
+		ent_off[n] = off;
+		ent_len[n] = end - off;
+		if (ent_len[n] >= 8U &&
+		    bw_strncmp((const char *)&s_env_buf[off], "bootcmd=", 8) == 0)
+			bootcmd_idx = n;
+		n++;
+		off = end + 1U;
+	}
+	if (bootcmd_idx < 0)
+		return -1;
+
+	bc = (const char *)&s_env_buf[ent_off[bootcmd_idx]];
+	bl = ent_len[bootcmd_idx];
+	/* The env entry includes the "bootcmd=" key; operate on the value only,
+	 * and strip a duplicated "bootcmd=" left behind by an older build. */
+	if (bl < 8U || bw_strncmp(bc, "bootcmd=", 8) != 0)
+		return -1;
+	bc += 8;
+	bl -= 8U;
+	if (bl >= 8U && bw_strncmp(bc, "bootcmd=", 8) == 0) {
+		bc += 8;
+		bl -= 8U;
+	}
+	if (env_substr(bc, bl, "root=/dev/ubiblock0_1") >= 0)
+		return 0;	/* 已经修好 */
+	hit = env_substr(bc, bl, "setenv bootargs;");
+	if (hit < 0) {
+		bprintf("[BootWeb] warn: bootcmd lacks 'setenv bootargs;'\n");
+		return -1;
+	}
+	bw_memcpy(newcmd, "bootcmd=", 8);
+	nl = 8;
+	bw_memcpy(newcmd + nl, bc, (uint32_t)hit);
+	nl += (uint32_t)hit;
+	nl += (uint32_t)bsnprintf(newcmd + nl, sizeof(newcmd) - nl,
+				  "setenv bootargs " ENV_BOOTARGS_ARG ";");
+	rest = bc + hit + 16;	/* strlen("setenv bootargs;") == 16 */
+	rl = (uint32_t)bw_strlen(rest);
+	if (nl + rl + 1U > sizeof(newcmd))
+		return -1;
+	bw_memcpy(newcmd + nl, rest, rl + 1U);
+	nl += rl;
+
+	bw_memset(s_env_new, 0xff, NAND_BLOCK_SIZE);
+	dst_off = 4;
+	for (i = 0; i < n; i++) {
+		const uint8_t *src;
+		uint32_t len;
+		if (i == bootcmd_idx) {
+			src = (const uint8_t *)newcmd;
+			len = nl;
+		} else {
+			src = s_env_buf + ent_off[i];
+			len = ent_len[i];
+		}
+		if (dst_off + len + 2U > NAND_BLOCK_SIZE)
+			return -1;
+		bw_memcpy(s_env_new + dst_off, src, len);
+		dst_off += len;
+		s_env_new[dst_off++] = 0;
+	}
+	s_env_new[dst_off++] = 0;
+	le32_w(s_env_new, crc32_ieee(s_env_new + 4, NAND_BLOCK_SIZE - 4U));
+
+	npages = (dst_off + NAND_PAGE_SIZE - 1U) / NAND_PAGE_SIZE;
+	if (nand_erase_block(env_blk) != 0)
+		return -1;
+	for (p = 0; p < npages; p++) {
+		if (nand_write_page(env_blk, p, s_env_new + p * NAND_PAGE_SIZE) != 0)
+			return -1;
+	}
+	for (p = 0; p < npages; p++) {
+		if (nand_read_page(env_blk, p, pg) != 0 ||
+		    bw_memcmp(pg, s_env_new + p * NAND_PAGE_SIZE, NAND_PAGE_SIZE) != 0)
+			return -1;
+	}
+	bprintf("[BootWeb] Fixed U-Boot env bootargs (blk=%u): %s\n",
+		env_blk, ENV_BOOTARGS_ARG);
+	return 0;
+}
+
+/* --- NAND 读写自检（诊断用）：写一页 → 回读 → 报告差异 --- */
+

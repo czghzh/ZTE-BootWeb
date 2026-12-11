@@ -39,6 +39,7 @@ static const char BOOTWEB_HTML[] =
 "<input type='file' id='fw' accept='.bin,.img,.itb'>"
 "<button id='btnFlash' onclick='doFlash()'>上传并刷入固件</button>"
 "<button id='btnReboot' class='btn-sec' onclick='doReboot()'>立即重启设备</button>"
+"<button id='btnDiag' class='btn-sec' onclick='doDiag()'>诊断</button>"
 "</div>"
 "<div class='bar'><div class='fill' id='pbar'></div></div>"
 "<div class='log' id='log'>就绪。</div></div>"
@@ -114,6 +115,7 @@ static const char BOOTWEB_HTML[] =
 "xhr.onerror=function(){setBusy(false);$('log').textContent='更新传输中断，请检查网线连接';};xhr.send(f);}"
 "function doReboot(){if(busy)return;if(!confirm('确认立即重启设备？'))return;$('log').textContent='正在发送重启指令...';"
 "fetch('/api/reboot',{method:'POST'}).then(r=>r.json()).then(j=>{$('log').textContent=j.msg||'设备正在重启，请等待 55~65 秒后访问 http://192.168.1.1/';});}"
+"function doDiag(){fetch('/api/diag').then(r=>r.text()).then(t=>{$('log').textContent=t;});}"
 "loadInfo();"
 "</script></body></html>";
 

@@ -9,7 +9,9 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/resource.h>
 #include <unistd.h>
+#include <stdarg.h>
 #ifndef PONWRT_FIRMWARE
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -69,6 +71,16 @@ static uint32_t crc32_ieee(const void *data, size_t len)
 }
 
 #ifndef PONWRT_FIRMWARE
+static void step(const char *fmt, ...)
+{
+	va_list ap;
+	fputs("[ctl] ", stderr);
+	va_start(ap, fmt);
+	vfprintf(stderr, fmt, ap);
+	va_end(ap);
+	fputc('\n', stderr);
+}
+
 static uint32_t le32_r(const uint8_t *p)
 {
 	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
@@ -407,6 +419,84 @@ static int cmd_status(int mtd6_idx)
 	return 0;
 }
 
+#ifndef PONWRT_FIRMWARE
+static int cmd_diag(int mtd1_idx, int mtd6_idx, int mtd8_idx, uint8_t board_flag)
+{
+	struct rlimit rl;
+	uint8_t buf[4096];
+	char dev[32];
+
+	printf("uid=%u\n", (unsigned)getuid());
+	if (getrlimit(RLIMIT_STACK, &rl) == 0)
+		printf("stack_rlimit: cur=%llu max=%llu\n",
+		       (unsigned long long)rl.rlim_cur,
+		       (unsigned long long)rl.rlim_max);
+	printf("detected: mtd1=%d mtd6=%d mtd8=%d board=0x%02x\n",
+	       mtd1_idx, mtd6_idx, mtd8_idx, board_flag);
+
+	FILE *fp = fopen("/proc/mtd", "r");
+	if (fp) {
+		char line[256];
+		while (fgets(line, sizeof(line), fp))
+			fputs(line, stdout);
+		fclose(fp);
+	} else {
+		perror("/proc/mtd");
+	}
+
+	snprintf(dev, sizeof(dev), "/dev/mtd%d", mtd1_idx);
+	int fd = open(dev, O_RDONLY);
+	if (fd < 0) {
+		perror(dev);
+	} else {
+		if (read_exact(fd, 0, buf, sizeof(buf)) == 0)
+			printf("%s first words: %08x %08x %08x %08x\n", dev,
+			       le32_r(buf), le32_r(buf + 4), le32_r(buf + 8), le32_r(buf + 12));
+		else
+			perror("read mtd1");
+		uint8_t *env = malloc(MTD1_ENV_SIZE);
+		if (!env) {
+			fprintf(stderr, "diag: out of memory\n");
+		} else if (read_exact(fd, MTD1_ENV_OFF, env, MTD1_ENV_SIZE) == 0) {
+			uint32_t stored = le32_r(env);
+			uint32_t calc = crc32_ieee(env + 4, MTD1_ENV_SIZE - 4);
+			printf("mtd1 env crc stored=%08x calc=%08x %s\n",
+			       stored, calc, stored == calc ? "OK" : "MISMATCH");
+		} else {
+			perror("read mtd1 env");
+		}
+		free(env);
+		close(fd);
+	}
+
+	snprintf(dev, sizeof(dev), "/dev/mtd%d", mtd6_idx);
+	fd = open(dev, O_RDONLY);
+	if (fd < 0) {
+		perror(dev);
+	} else {
+		if (read_exact(fd, 0, buf, 64) == 0)
+			printf("%s magic=%08x type=%08x\n", dev, be32_r(buf), be32_r(buf + 16));
+		else
+			perror("read mtd6");
+		close(fd);
+	}
+
+	snprintf(dev, sizeof(dev), "/dev/mtd%d", mtd8_idx);
+	fd = open(dev, O_RDONLY);
+	if (fd < 0) {
+		perror(dev);
+	} else {
+		if (read_exact(fd, 0, buf, 64) == 0)
+			printf("%s first words: %08x %08x %08x %08x\n", dev,
+			       le32_r(buf), le32_r(buf + 4), le32_r(buf + 8), le32_r(buf + 12));
+		else
+			perror("read mtd8");
+		close(fd);
+	}
+	return 0;
+}
+#endif
+
 static int cmd_mode(int mtd6_idx, const char *target, uint8_t board_flag)
 {
 	struct zxbw_state st;
@@ -461,7 +551,8 @@ static int update_env_block(uint8_t *env_blk)
 		return -1;
 	}
 
-	struct kv_pair kvs[96];
+	/* static: keep this 54 KiB table out of the (possibly small) stack */
+	static struct kv_pair kvs[96];
 	int nkv = 0;
 	const char *p = (const char *)(env_blk + 4);
 	const char *end = (const char *)(env_blk + MTD1_ENV_SIZE);
@@ -485,7 +576,7 @@ static int update_env_block(uint8_t *env_blk)
 
 	static const char *const bootcmd_val =
 		"mw.l 0x8c000000 0; nand read 0x8e000000 0x580000 0x40000; "
-		"bootm 0x8e000000; setenv bootargs; bootm 0x8c000000";
+		"bootm 0x8e000000; setenv bootargs console=ttyAMA0 root=/dev/ubiblock0_1 rootfstype=squashfs; bootm 0x8c000000";
 
 	struct kv_pair updates[] = {
 		{ "bootdelay", "1" },
@@ -792,10 +883,13 @@ static void unmount_mtd6_if_mounted(int mtd6_idx)
 
 static int cmd_install(int mtd1_idx, int mtd6_idx, const char *img_path, uint8_t board_flag)
 {
+	step("install start (mtd1=%d mtd6=%d board=0x%02x)", mtd1_idx, mtd6_idx, board_flag);
 	if (verify_oem_kernel1_intact() != 0)
 		return 1;
+	step("kernel1 check passed");
 
 	unmount_mtd6_if_mounted(mtd6_idx);
+	step("mtd6 unmount check passed");
 
 	/* 1. Snapshot mtd1 and verify pre-0xA0000 RSA-signed U-Boot code */
 	char dev1[32], dev6[32];
@@ -832,14 +926,18 @@ static int cmd_install(int mtd1_idx, int mtd6_idx, const char *img_path, uint8_t
 		return 1;
 	}
 	uint32_t pre_code_crc = crc32_ieee(mtd1_buf, MTD1_ENV_OFF);
+	step("mtd1 snapshot read (%u bytes), env crc=%08x", MTD1_SIZE,
+	     le32_r(mtd1_buf + MTD1_ENV_OFF));
 
 	/* 2. Write bootweb.uImage to mtd6 starting blocks (skipping bad blocks) */
+	step("writing bootweb.uImage to mtd6 ...");
 	if (write_bootweb_image(mtd6_idx, img_path) != 0) {
 		close(fd1);
 		free(mtd1_buf);
 		free(mtd1_post);
 		return 1;
 	}
+	step("bootweb.uImage written");
 
 	/* 3. Initialize ZXBW state in mtd6 tail block */
 	struct zxbw_state st;
@@ -859,18 +957,28 @@ static int cmd_install(int mtd1_idx, int mtd6_idx, const char *img_path, uint8_t
 	if ((st.reserved0 & ZXBW_BOARD_MASK) == 0U && board_flag != 0U)
 		st.reserved0 |= (board_flag & ZXBW_BOARD_MASK);
 	st.mode = ZXBW_MODE_BOOTWEB;
+	step("saving ZXBW state ...");
 	if (save_state(mtd6_idx, &st) != 0) {
 		close(fd1);
 		free(mtd1_buf);
 		free(mtd1_post);
 		return 1;
 	}
+	step("ZXBW state saved");
 	printf("[OK] Initialized ZXBW state in %s (mode=bootweb).\n", dev6);
 
 	/* 4. Update ONLY mtd1+0xA0000..0xC0000 and verify pre-0xA0000 is untouched */
-	uint8_t new_env[MTD1_ENV_SIZE];
+	step("updating U-Boot env block ...");
+	uint8_t *new_env = malloc(MTD1_ENV_SIZE);
+	if (!new_env) {
+		close(fd1);
+		free(mtd1_buf);
+		free(mtd1_post);
+		return 1;
+	}
 	memcpy(new_env, mtd1_buf + MTD1_ENV_OFF, MTD1_ENV_SIZE);
 	if (update_env_block(new_env) != 0) {
+		free(new_env);
 		close(fd1);
 		free(mtd1_buf);
 		free(mtd1_post);
@@ -880,11 +988,14 @@ static int cmd_install(int mtd1_idx, int mtd6_idx, const char *img_path, uint8_t
 	    write_exact(fd1, (off_t)MTD1_ENV_OFF, new_env, MTD1_ENV_SIZE) != 0 ||
 	    read_exact(fd1, 0, mtd1_post, MTD1_SIZE) != 0) {
 		fprintf(stderr, "Error: failed updating env block in %s!\n", dev1);
+		free(new_env);
 		close(fd1);
 		free(mtd1_buf);
 		free(mtd1_post);
 		return 1;
 	}
+	free(new_env);
+	step("env block updated");
 	close(fd1);
 
 	uint32_t post_code_crc = crc32_ieee(mtd1_post, MTD1_ENV_OFF);
@@ -916,6 +1027,7 @@ static int cmd_install(int mtd1_idx, int mtd6_idx, const char *img_path, uint8_t
 		printf("[OK] Cleaned legacy dual-system hooks.\n");
 	}
 
+	step("install complete");
 	return 0;
 }
 
@@ -992,6 +1104,9 @@ static int cmd_tcp_send(int port, const char *path)
 
 int main(int argc, char **argv)
 {
+	setvbuf(stdout, NULL, _IONBF, 0);
+	setvbuf(stderr, NULL, _IONBF, 0);
+
 #ifndef PONWRT_FIRMWARE
 	if (argc >= 4 && strcmp(argv[1], "tcp-send") == 0)
 		return cmd_tcp_send(atoi(argv[2]), argv[3]);
@@ -1027,6 +1142,9 @@ int main(int argc, char **argv)
 		}
 		return cmd_install(mtd1_idx, mtd6_idx, argv[2], board_flag);
 	}
+
+	if (strcmp(argv[1], "diag") == 0)
+		return cmd_diag(mtd1_idx, mtd6_idx, mtd8_idx, board_flag);
 #endif
 
 	if (strcmp(argv[1], "update-bootweb") == 0) {
@@ -1043,7 +1161,7 @@ int main(int argc, char **argv)
 		argv[0]);
 #else
 	fprintf(stderr,
-		"Usage: %s {status|mode <owrt|bootweb>|install <bootweb.uImage>|update-bootweb <bootweb.uImage>}\n",
+		"Usage: %s {status|mode <owrt|bootweb>|install <bootweb.uImage>|diag|update-bootweb <bootweb.uImage>}\n",
 		argv[0]);
 #endif
 	return 1;

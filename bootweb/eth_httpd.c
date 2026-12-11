@@ -1212,6 +1212,16 @@ static void dispatch_http_request(struct tcp_conn *c)
 		return;
 	}
 
+	if (bw_strcmp(method, "GET") == 0 && bw_strcmp(path, "/api/diag") == 0) {
+		static char diag_buf[512];
+		int n = ubi_kernel_diag(diag_buf, sizeof(diag_buf));
+		if (n < 0)
+			n = 0;
+		start_http_resp(c, 200, "text/plain; charset=utf-8", NULL,
+				(const uint8_t *)diag_buf, (uint32_t)n, -1);
+		return;
+	}
+
 	if (bw_strcmp(method, "GET") == 0 && bw_strncmp(path, "/api/backup?mtd=", 16) == 0) {
 		const char *p = path + 16;
 		int mtd_idx = 0, has_digit = 0;

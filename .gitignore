@@ -14,3 +14,8 @@ windows-flasher/flasher-linux-cli
 windows-flasher/embedded_payloads.h
 windows-flasher/support/
 windows-flasher/.dist_stage/
+
+# macOS 刷机工具构建产物
+.toolchains/
+mac-flasher/assets/
+.DS_Store

@@ -1,0 +1,119 @@
+ZTE-BootWeb macOS 一键刷机工具 使用说明
+==========================================
+
+适用机型：ZTE F7610U / F4610U / F7610M0（原厂固件，Telnet 默认 192.168.1.1:23）
+工具版本：1.0-mac
+系统要求：macOS 11 及以上（Intel / Apple Silicon 均可）；Python 3 + Tk ≥ 8.6
+
+本工具与 Windows 版功能一致：检测设备状态、一键把 BootWeb 写入 mtd6 并配置
+U-Boot 环境、原厂固件下一键重启进入 BootWeb。全程约 20~25 秒（不含等待上线）。
+
+
+一、准备工作
+------------
+1. 电脑用网线接光猫 LAN1~LAN4，电脑 IP 设为 192.168.1.x（如 192.168.1.100）。
+2. 确认光猫原厂 Telnet 已开启（默认端口 23，用户名 root，密码 Zte521）。
+3. 关闭可能占用 80/23 端口的代理、VPN 或安全软件。
+4. 刷机过程中不要断电、不要拔网线。
+
+
+二、打开工具
+------------
+双击「ZTE-BootWeb 刷机工具.app」。
+
+如果 macOS 提示“无法打开，因为无法验证开发者”：
+  * 在 Finder 中右键点按 App →「打开」→ 再点「打开」；或
+  * 系统设置 → 隐私与安全性 → 仍要打开；或
+  * 终端执行：xattr -dr com.apple.quarantine "/Applications/ZTE-BootWeb 刷机工具.app"
+
+也可以不打包、直接用终端运行：
+  python3 mac-flasher/flasher.py
+
+注意：macOS 26 自带的 /usr/bin/python3 使用 Tk 8.5，会显示空白窗口。App 启动器会
+自动寻找 Homebrew Python 3.13（Tk 9.0）。如果提示“需要 Python 3 且 Tk 版本 ≥ 8.6”，
+请先安装：
+  brew install python python-tk@3.13
+
+
+三、界面操作
+------------
+1.「检测设备状态」
+   识别当前是 BootWeb / PonWrt(OpenWrt) / 原厂固件，并对原厂固件做 /proc/mtd
+   分区严格校验（F7610U 与 F7610M0 布局不同，校验不过会直接拒绝刷入）。
+
+2.「一键刷入 BootWeb 引导」
+   弹出确认框后开始：
+     - 上传并 CRC32 校验 zx_recv、bootweb.uImage、zx_bootweb_ctl
+     - 写入 mtd6，并写入 mtd1+0xA0000 的 U-Boot 环境变量
+     - 校验 boot_mode: bootweb / bootweb: installed
+     - 自动重启，等待 BootWeb 上线
+   看到「BootWeb 已上线」后，用浏览器打开 http://192.168.1.1/ 即可上传固件。
+
+3.「原厂重启进 BootWeb」
+   已经装过 BootWeb、但当前又回到原厂固件时使用；只切换启动模式并重启，不重刷。
+
+4.「干跑（只校验不写入）」
+   勾选后点「一键刷入」：只做登录、分区校验、上传与 CRC32 校验，然后清理 /tmp，
+   不写 flash、不重启。建议第一次先干跑确认链路正常。
+
+
+四、刷完 BootWeb 之后
+--------------------
+* 浏览器打开 http://192.168.1.1/ →「重建 UBI」→ 上传 OpenWrt/PonWrt 的
+  factory-ubi 或 sysupgrade 固件。
+* 日常进入 BootWeb：上电时按 WiFi/LED 键，或按 Reset，或在原厂/PonWrt 下执行
+  `zte-boot bootweb && reboot`。
+* 恢复原厂：在 BootWeb 网页上传原厂固件；若引导已损坏，需要编程器/救砖。
+
+
+五、命令行模式（可选）
+--------------------
+  cd mac-flasher
+  python3 flasher.py --cli --action check
+  python3 flasher.py --cli --action verify-only
+  python3 flasher.py --cli --action install
+  python3 flasher.py --cli --action bootweb
+  python3 flasher.py --cli --action install --host 192.168.1.1 --port 23 \
+      --user root --password Zte521
+
+退出码：0 成功；1 失败（错误信息在 stderr）。
+
+
+六、常见问题
+------------
+1. “无法连接 192.168.1.1:23”
+   - 确认网线接的是 LAN 口而不是 WAN 口；
+   - 确认电脑 IP 在 192.168.1.0/24；
+   - 确认原厂 Telnet 已开启（部分固件需要先开 Telnet）。
+
+2. “无法识别的 /proc/mtd 分区布局”
+   - 机型/固件版本不匹配，工具拒绝写入以免刷错分区；
+   - 请把 `cat /proc/mtd` 输出反馈给维护者适配。
+
+3. “文件 xxx CRC32 校验失败”
+   - 通常是设备端 zx_recv 没启动或被防火墙拦截；
+   - 重试一次；仍失败请检查设备剩余内存与 /tmp 空间。
+
+4. 检测到 “PonWrt / OpenWrt（22 端口开放）”
+   - 说明已经刷过 OpenWrt，不需要再刷 BootWeb；
+   - 如确实要进 BootWeb，请用 `zte-boot bootweb && reboot`。
+
+5. 刷完后浏览器打不开
+   - 等 20~25 秒；确认电脑仍是 192.168.1.x；
+   - 手动打开 http://192.168.1.1/ ；仍不行则断电重启再试。
+
+6. 想先备份原厂分区
+   - 本工具与 Windows 版一样不自动备份；
+   - 需要备份请用仓库里的 bootweb/install_from_telnet.py（支持备份 mtd0~mtd6）。
+
+7. 双击后窗口一片空白
+   - 说明当前 Python 的 Tk 太旧（macOS 26 自带的是 8.5）；
+   - 执行 `brew install python python-tk@3.13`，再重新打开 App；
+   - 启动器会自动选择 Tk ≥ 8.6 的 Python。
+
+
+七、安全提示
+------------
+刷机有风险。写 mtd6 与 U-Boot 环境变量属于底层操作，操作不当可能导致设备无法
+启动。请确认机型与分区布局匹配、全程不断电。工具内置了分区校验与 CRC32 校验，
+但仍请自行评估风险。

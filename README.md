@@ -75,7 +75,7 @@ ZTE-BootWeb/
 
 准备工作：
 1. 网线连接电脑与光猫任意 LAN 口（电脑网卡设为自动获取 IP，或手动配置 `192.168.1.100/24`）。
-2. 开启光猫原厂 Telnet（默认地址 `192.168.1.1:23`，默认账号 `root`，密码 `Zte521`）。
+2. 开启光猫原厂 Telnet（默认地址 `192.168.1.1:23`，账号 `root`，密码为厂商默认值，见设备标签）。
 
 > 本工具仅将 BootWeb 写入空闲 `mtd6` 并设置保护性 U-Boot 启动项，不刷写大固件，保留底层启动保护。
 
@@ -95,7 +95,7 @@ ZTE-BootWeb/
 python3 bootweb/install_from_telnet.py --host 192.168.1.1
 ```
 
-常用可选参数：`--port 23`、`--user root`、`--password Zte521`、`--skip-backup`、`--ubi <factory-ubi.bin>`、`--no-reboot`。
+常用可选参数：`--port 23`、`--user root`、`--password <厂商默认密码>`、`--skip-backup`、`--ubi <factory-ubi.bin>`、`--no-reboot`。
 
 ---
 

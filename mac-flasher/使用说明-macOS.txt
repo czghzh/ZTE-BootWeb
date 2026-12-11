@@ -12,7 +12,7 @@ U-Boot 环境、原厂固件下一键重启进入 BootWeb。全程约 20~25 秒�
 一、准备工作
 ------------
 1. 电脑用网线接光猫 LAN1~LAN4，电脑 IP 设为 192.168.1.x（如 192.168.1.100）。
-2. 确认光猫原厂 Telnet 已开启（默认端口 23，用户名 root，密码 Zte521）。
+2. 确认光猫原厂 Telnet 已开启（默认端口 23，用户名 root，密码为厂商默认值，见设备底面标签）。
 3. 关闭可能占用 80/23 端口的代理、VPN 或安全软件。
 4. 刷机过程中不要断电、不要拔网线。
 
@@ -74,7 +74,7 @@ U-Boot 环境、原厂固件下一键重启进入 BootWeb。全程约 20~25 秒�
   python3 flasher.py --cli --action install
   python3 flasher.py --cli --action bootweb
   python3 flasher.py --cli --action install --host 192.168.1.1 --port 23 \
-      --user root --password Zte521
+      --user root --password '<厂商默认密码>'
 
 退出码：0 成功；1 失败（错误信息在 stderr）。
 
